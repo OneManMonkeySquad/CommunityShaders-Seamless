@@ -50,7 +50,106 @@ namespace SharedData
 		float RcpPreExposure;
 		float PreviousPreExposure;
 		float PreExposureHistoryRatio;
+		// SeamlessSkyrim: up to four rooms merged in behind their doors (render-merge), room 0 the
+		// one the player can walk into; arrays by room. A room's doorway is in use while w of its
+		// plane is 1.
+		float4 SeamlessDoorPlane[4];   // xyz: unit normal through the door into the merged space, w: 1 in use
+		float4 SeamlessDoorCenter[4];  // xyz: doorway centre in world coordinates, w: half width
+		float4 SeamlessDoorRight[4];   // xyz: unit horizontal axis of the doorway, w: half height
+		float4 SeamlessParams;         // x: 1 while any room is merged in, z: 1 with the camera in room 0, w: 1 with the sun's shadows on for the merged street only
+		// Lighting of each merged space (an interior hung into an exterior): its directional light
+		// and directional ambient, rotated into world space. w of the colour: 1 when set.
+		float4 SeamlessRemoteDirColor[4];
+		float4 SeamlessRemoteDirDirection[4];  // xyz: towards the light, w: scale of the space's lights and ambient
+		float4 SeamlessRemoteAmbient[12];      // per room, rows of the 3x4 directional ambient matrix
+		float4 SeamlessPortalClip;          // portal pass: world plane (xyz unit normal, w offset), kept where dot(P, n) >= w; 0 = off
+		// Distance fog of the merged space (the street merged into an interior): as the engine's
+		// FogParam (x near / (far - near), y 1 / (far - near), z power, w most it covers) and its
+		// near and far colours; w of the near colour: 1 when set.
+		float4 SeamlessRemoteFogParam;
+		float4 SeamlessRemoteFogNear;
+		float4 SeamlessRemoteFogFar;
 	};
+
+	// Camera-relative position of a pixel of the main view from its SV_Position. The depth
+	// prepass (Utility.hlsl) and the lighting pass must mask exactly the same pixels, or the
+	// doorway's edge z-fights; both derive the position this way, from identical inputs.
+	float3 SeamlessPixelPosition(float4 svPosition)
+	{
+		float2 uv = svPosition.xy * BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+		float4 position = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, 1 - uv.y) - 1, svPosition.z, 1));
+		return position.xyz / position.w;
+	}
+
+	// A merged space's directional ambient for a normal (like the per-geometry DirectionalAmbient).
+	float3 SeamlessRemoteAmbientFor(float3 normal, uint room)
+	{
+		return mul(float3x4(SeamlessRemoteAmbient[room * 3], SeamlessRemoteAmbient[room * 3 + 1], SeamlessRemoteAmbient[room * 3 + 2]), float4(normal, 1.0));
+	}
+
+	// SeamlessSkyrim: spaces drawn in one pass, each merged room moved so that its door lies on the
+	// world's. A line of sight from the camera passes into another space at the first doorway it
+	// goes through (from the camera's side, to a point beyond the door plane), and each pixel is
+	// drawn only where it is in the space its line of sight has reached: a room only through its
+	// own doorway and in front of any other doorway on the way, the world wherever no doorway
+	// leads elsewhere. mergedSpace: the shape is a merged room's, room which one. Returns true if
+	// the pixel must not be drawn.
+	bool SeamlessDoorClips(float3 positionCameraRelative, bool mergedSpace, uint room = 0)
+	{
+		if (SeamlessParams.x <= 0)
+			return false;
+		// "Beyond the door" needs a margin: the two spaces' door frames stand in the same place, and
+		// for pixels within rounding of the plane the side flips from frame to frame, which shows
+		// as z-fighting between the two frames. Up to the margin a pixel stays with the camera's space.
+		const float margin = 5.0;
+		// Which space the camera is in comes from the plugin, not from its side of the door plane:
+		// behind the plane is also the ground next to the house, where the camera is still in the
+		// world (seen from there the world disappeared and the room stood in its place). A line of
+		// sight only leads into the other space when it passes the doorway from the camera's side.
+		// Only room 0 can hold the camera; from there only its own doorway leads anywhere (out), so
+		// the other rooms are not seen at all.
+		bool cameraMerged = SeamlessParams.z > 0.5;
+		int reached = -1;  // the doorway the line of sight passes first, -1 none
+		float reachedAt = 2.0;
+		[unroll] for (uint i = 0; i < 4; ++i)
+		{
+			if (SeamlessDoorPlane[i].w <= 0 || (cameraMerged && i > 0))
+				continue;
+			float3 normal = SeamlessDoorPlane[i].xyz;
+			// Made camera-relative here, with the camera of the pass being drawn: the CPU side has no
+			// reliable "current camera" when the shared data is uploaded.
+			float3 center = SeamlessDoorCenter[i].xyz - FrameBuffer::CameraPosAdjust.xyz;
+			float sidePixel = dot(positionCameraRelative - center, normal);  // > 0: beyond the door, the merged space's side
+			float sideCamera = dot(-center, normal);
+			bool camera = cameraMerged && i == 0;
+			if (camera ? (sideCamera > 0 && sidePixel < -margin) : (sideCamera < 0 && sidePixel > margin)) {
+				float along = sideCamera / (sideCamera - sidePixel);
+				float3 hit = positionCameraRelative * along - center;
+				if (along < reachedAt && abs(dot(hit, SeamlessDoorRight[i].xyz)) < SeamlessDoorCenter[i].w && abs(hit.z) < SeamlessDoorRight[i].w) {
+					reached = int(i);
+					reachedAt = along;
+				}
+			}
+		}
+		// The space the line of sight is in at the pixel: the camera's own unless it passed a doorway.
+		// Through room 0's doorway with the camera inside, that is the world.
+		bool seenMerged = reached < 0 ? cameraMerged : !(cameraMerged && reached == 0);
+		if (mergedSpace != seenMerged)
+			return true;
+		return mergedSpace && (reached < 0 ? 0u : uint(reached)) != room;
+	}
+
+	// SeamlessSkyrim portal pass: its camera stands behind the far door, inside that building's
+	// shell. Pushing the near plane up to the door only clipped what lay between them when looking
+	// straight through the doorway; looking past the door's edge from close by, the back of the
+	// building's doorway (a closed door, from behind) showed in the portal. The door's plane clips
+	// exactly at any angle.
+	bool SeamlessPortalClips(float3 positionCameraRelative)
+	{
+		if (!any(SeamlessPortalClip.xyz))
+			return false;
+		return dot(positionCameraRelative + FrameBuffer::CameraPosAdjust.xyz, SeamlessPortalClip.xyz) < SeamlessPortalClip.w;
+	}
 
 	struct GrassLightingSettings
 	{
@@ -199,7 +298,7 @@ namespace SharedData
 		float MinDiffuseVisibility;
 		float MinSpecularVisibility;
 		uint AccumulateOcclusion;  // 0 on zenith frames, whose capture is not a sky visibility sample
-		uint pad0;
+		uint SeamlessSettle;  // SeamlessSkyrim: 1 for the frames after walking out of a doorway, see UpdateProbesCS
 	};
 
 	struct CloudShadowsSettings

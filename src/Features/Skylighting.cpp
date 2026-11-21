@@ -276,7 +276,8 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		.ZenithValid = zenithValid,
 		.MinDiffuseVisibility = settings.MinDiffuseVisibility,
 		.MinSpecularVisibility = settings.MinSpecularVisibility,
-		.AccumulateOcclusion = !zenithFrame
+		.AccumulateOcclusion = !zenithFrame,
+		.SeamlessSettle = seamlessSettleFrames.load() > 0 ? 1u : 0u
 	};
 }
 
@@ -328,6 +329,10 @@ void Skylighting::Prepass()
 			globals::profiler->BeginPass("Skylighting::ProbeUpdate");
 			context->Dispatch((probeArrayDims[0] + 7u) >> 3, (probeArrayDims[1] + 7u) >> 3, probeArrayDims[2]);
 			globals::profiler->EndPass();
+			// A zenith frame takes no occlusion sample, so it doesn't count as a settled update.
+			if (!zenithFrame && seamlessSettleFrames.load() > 0) {
+				--seamlessSettleFrames;
+			}
 		}
 		occlusionFresh = false;
 

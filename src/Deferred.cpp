@@ -107,6 +107,11 @@ void SetupRenderTarget(RE::RENDER_TARGET target, D3D11_TEXTURE2D_DESC texDesc, D
 
 void Deferred::SetupResources()
 {
+	// SeamlessSkyrim: compiled now, not on first use. First used on the first outdoor frame after
+	// loading indoors; behind a load door that frame is hidden, through a seamless door it was a
+	// 100-300 ms stall mid-walk. On a background thread, as for the portal pass.
+	PrecompileComposites();
+
 	auto renderer = globals::game::renderer;
 
 	{
@@ -722,6 +727,7 @@ ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 
 void Deferred::ClearShaderCache()
 {
+	std::lock_guard lock(compositeLock);
 	if (mainCompositeCS) {
 		mainCompositeCS->Release();
 		mainCompositeCS = nullptr;
@@ -809,8 +815,20 @@ void Deferred::Hooks::InstallPostWaterHook()
 	globals::deferred->postWaterHookInstalled = true;
 }
 
+void Deferred::PrecompileComposites()
+{
+	static std::once_flag once;
+	std::call_once(once, [this] {
+		std::thread([this] {
+			GetComputeMainComposite();
+			GetComputeMainCompositeInterior();
+		}).detach();
+	});
+}
+
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 {
+	std::lock_guard lock(compositeLock);
 	if (!mainCompositeCS) {
 		logger::debug("Compiling DeferredCompositeCS");
 
@@ -855,6 +873,7 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 {
+	std::lock_guard lock(compositeLock);
 	if (!mainCompositeInteriorCS) {
 		logger::debug("Compiling DeferredCompositeCS INTERIOR");
 

@@ -187,6 +187,17 @@ PS_OUTPUT main(PS_INPUT input)
 		float fogFactor = min(FogParam.w, pow(saturate(fogDistanceFactor * FogParam.y - FogParam.x), FogParam.z));
 		// The engine writes these constants straight into the buffer, bypassing any C++ conversion hook.
 		float3 fogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogFactor);
+		// SeamlessSkyrim: the street merged into an interior, seen through the doorway, is fogged as
+		// outdoors. With the interior's fog (thousands of units deep and dark) the distant mountains
+		// were black. Its pixels are those the doorway mask would take away from the interior.
+		if (SharedData::SeamlessRemoteFogNear.w > 0 && isGeometryDepth) {
+			float4 seamlessPosition = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(input.TexCoord.x, -input.TexCoord.y + 1) - 1, depth, 1));
+			if (SharedData::SeamlessDoorClips(seamlessPosition.xyz / seamlessPosition.w, false)) {
+				const float4 remoteFog = SharedData::SeamlessRemoteFogParam;
+				fogFactor = min(remoteFog.w, pow(saturate(fogDistanceFactor * remoteFog.y - remoteFog.x), remoteFog.z));
+				fogColor = lerp(ColorManagement::SRGBToWorking(SharedData::SeamlessRemoteFogNear.xyz), ColorManagement::SRGBToWorking(SharedData::SeamlessRemoteFogFar.xyz), fogFactor);
+			}
+		}
 #		if defined(IBL) || defined(EXP_HEIGHT_FOG)
 		float2 monoUV = input.TexCoord.xy;
 		float4 positionWS = float4(2 * float2(monoUV.x, -monoUV.y + 1) - 1, nativeDepth, 1);

@@ -251,6 +251,10 @@ void GrassCollision::PostPostLoad()
 void GrassCollision::SetupResources()
 {
 	perFrame = new ConstantBuffer(ConstantBufferDesc<PerFrame>());
+	// SeamlessSkyrim: compiled now, not on first use. First used on the first outdoor frame after
+	// loading indoors; behind a load door that frame is hidden, through a seamless door it was a
+	// 100-300 ms stall mid-walk.
+	GetCollisionUpdateCS();
 
 	{
 		D3D11_TEXTURE2D_DESC texDesc = {

@@ -20,6 +20,7 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HDRDisplay.h"
+#include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
@@ -57,13 +58,82 @@ static thread_local std::vector<TracyCZoneCtx> s_tracyPerfZones;
 #endif
 static thread_local std::vector<bool> s_perfEventEmitted;
 
+// Diagnostics: SEAMLESS_MERGE_DEBUG=0 treats every shape as the player's space, =1 as merged,
+// =2 turns the masking off.
+static int SeamlessMergeDebug()
+{
+	static const int forced = [] {
+		char value[8]{};
+		return GetEnvironmentVariableA("SEAMLESS_MERGE_DEBUG", value, sizeof(value)) ? atoi(value) : -1;
+	}();
+	return forced;
+}
+
 void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
-	permutationData.ExtraShaderDescriptor &= ~additiveLighting;
+	constexpr auto seamlessRemote = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessRemote);
+	constexpr auto seamlessUnmasked = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessUnmasked);
+	constexpr auto seamlessPlace = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessPlace);
+	constexpr auto seamlessOutdoor = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessOutdoor);
+	constexpr auto seamlessRoom = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessRoom);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | seamlessRemote | seamlessUnmasked | seamlessPlace | seamlessOutdoor | seamlessRoom);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+
+	// SeamlessSkyrim says which shapes belong to the space merged in behind a door; the pixel
+	// shader masks the two spaces against each other.
+	using IsMerged_t = bool (*)(RE::BSGeometry*);
+	static const IsMerged_t isMergedShape = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<IsMerged_t>(GetProcAddress(module, "SeamlessPortal_IsMergedShape")) : nullptr;
+	}();
+	// With several rooms merged at once, also which one (each is masked at its own doorway and lit by
+	// its own light). A SeamlessSkyrim without it merges one room, room 0.
+	using MergedRoom_t = int (*)(RE::BSGeometry*);
+	static const MergedRoom_t mergedRoomOf = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<MergedRoom_t>(GetProcAddress(module, "SeamlessPortal_MergedRoomOf")) : nullptr;
+	}();
+	const int  forced = SeamlessMergeDebug();
+	const bool anyRoom = SeamlessAnyRoom();
+	if (anyRoom && forced == 1) {
+		permutationData.ExtraShaderDescriptor |= seamlessRemote;
+	} else if (anyRoom && forced != 0) {
+		const int room = mergedRoomOf ? mergedRoomOf(a_pass->geometry) : (isMergedShape && isMergedShape(a_pass->geometry) ? 0 : -1);
+		if (room >= 0 && room < kSeamlessRooms) {
+			permutationData.ExtraShaderDescriptor |= seamlessRemote | (static_cast<uint32_t>(room) << kSeamlessRoomShift);
+		}
+	}
+	// A place placed in the world (SeamlessSkyrim's sectors) is masked at its doorway like a merged
+	// room, but it is part of the world: lit by the world's lights (marked as a merged room, the
+	// Bannered Mare lost its candles and fires, which are clustered lights).
+	static const IsMerged_t isPlaceShape = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<IsMerged_t>(GetProcAddress(module, "SeamlessSector_IsPlaceShape")) : nullptr;
+	}();
+	if (anyRoom && isPlaceShape && isPlaceShape(a_pass->geometry)) {
+		permutationData.ExtraShaderDescriptor |= seamlessPlace;
+	}
+	// Seen from inside a place, the outdoors is lit by the outdoors' light (the merged lighting
+	// SeamlessSkyrim sends then), not by the place's the frame is lit with.
+	static const IsMerged_t isOutdoorLit = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<IsMerged_t>(GetProcAddress(module, "SeamlessSector_IsOutdoorLitShape")) : nullptr;
+	}();
+	if (seamlessRooms[0].enabled && seamlessRooms[0].hasLighting && isOutdoorLit && isOutdoorLit(a_pass->geometry)) {
+		permutationData.ExtraShaderDescriptor |= seamlessOutdoor;
+	}
+	// The player walking through the doorway belongs to neither side: cut at the door plane, half
+	// of them vanished on the way in. Their shapes are left out of the mask.
+	static const IsMerged_t isUnmaskedShape = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<IsMerged_t>(GetProcAddress(module, "SeamlessPortal_IsUnmaskedShape")) : nullptr;
+	}();
+	if (anyRoom && isUnmaskedShape && isUnmaskedShape(a_pass->geometry)) {
+		permutationData.ExtraShaderDescriptor |= seamlessUnmasked;
+	}
 
 	auto* alphaProperty = a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get();
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&
@@ -1588,6 +1658,89 @@ void State::SetAdapterDescription(const std::wstring& description)
 	adapterDescription = converter.to_bytes(description);
 }
 
+namespace
+{
+	// DALC to SH
+	void SetAmbientSH(State::SharedDataCB& data, const RE::NiTransform& dalcTransform)
+	{
+		const auto& m = dalcTransform.rotate;
+		const auto& t = dalcTransform.translate;
+		float3 dalcColors[6];
+		dalcColors[0] = float3{ m.entry[0][0] + t.x, m.entry[1][0] + t.y, m.entry[2][0] + t.z };     // +X
+		dalcColors[1] = float3{ -m.entry[0][0] + t.x, -m.entry[1][0] + t.y, -m.entry[2][0] + t.z };  // -X
+		dalcColors[2] = float3{ m.entry[0][1] + t.x, m.entry[1][1] + t.y, m.entry[2][1] + t.z };     // +Y
+		dalcColors[3] = float3{ -m.entry[0][1] + t.x, -m.entry[1][1] + t.y, -m.entry[2][1] + t.z };  // -Y
+		dalcColors[4] = float3{ m.entry[0][2] + t.x, m.entry[1][2] + t.y, m.entry[2][2] + t.z };     // +Z
+		dalcColors[5] = float3{ -m.entry[0][2] + t.x, -m.entry[1][2] + t.y, -m.entry[2][2] + t.z };  // -Z
+
+		SphericalHarmonics::SH2Color dalcSH = SphericalHarmonics::DALCToSH(dalcColors);
+		data.AmbientSHR = { dalcSH.r.c0, dalcSH.r.c1[0], dalcSH.r.c1[1], dalcSH.r.c1[2] };
+		data.AmbientSHG = { dalcSH.g.c0, dalcSH.g.c1[0], dalcSH.g.c1[1], dalcSH.g.c1[2] };
+		data.AmbientSHB = { dalcSH.b.c0, dalcSH.b.c1[0], dalcSH.b.c1[1], dalcSH.b.c1[2] };
+	}
+}
+
+void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior)
+{
+	// Everything that isn't lighting (camera, buffer size, frame counters, HDR) stays the world's.
+	SharedDataCB data = sharedData;
+	if (a_sun) {
+		// As UpdateSharedData colours the world's light (Linear Lighting's working space and scale).
+		auto& linearLighting = globals::features::linearLighting;
+		const float intensity = a_sun->GetLightRuntimeData().fade * linearLighting.GetSunlightScale(a_sun);
+		const Util::ColorSpace::LightColor color{ .color = linearLighting.LightColorToWorking(a_sun), .intensity = intensity, .alpha = intensity };
+		data.DirLightColor = color.GetColor();
+		const auto& direction = a_sun->GetWorldDirection();
+		data.DirLightDirection = { -direction.x, -direction.y, -direction.z, 0.0f };
+		data.DirLightDirection.Normalize();
+	}
+	data.InInterior = a_interior;
+	data.HideSky = a_interior;
+	data.SeamlessPortalClip = portalClip;
+	// The doorway mask as set now, not as the world's frame had it: a seam of SeamlessSkyrim's draws
+	// the world again through its far door, masked at that door (set just before the pass begins).
+	// The portal pass draws one space: only room 0's doorway, the others' shapes aren't in it.
+	const auto& door = seamlessRooms[0];
+	for (int room = 1; room < kSeamlessRooms; ++room) {
+		data.SeamlessDoorPlane[room].w = 0.0f;
+	}
+	if (door.enabled) {
+		data.SeamlessDoorPlane[0] = { door.normal.x, door.normal.y, door.normal.z, 1.0f };
+		data.SeamlessDoorCenter[0] = { door.center.x, door.center.y, door.center.z, door.halfWidth };
+		data.SeamlessDoorRight[0] = { door.right.x, door.right.y, door.right.z, door.halfHeight };
+		data.SeamlessParams = { 1.0f, 0.0f, door.cameraInside ? 1.0f : 0.0f, 0.0f };
+	} else {
+		data.SeamlessDoorPlane[0].w = 0.0f;
+		data.SeamlessParams = { 0.0f, 0.0f, 0.0f, 0.0f };
+	}
+	// The world's shadow maps are of the world, not of the other side of the door.
+	data.HasDirectionalShadows = false;
+	// The caller has just loaded the other side's directional ambient (Sky::SetDirectionalAmbientColors).
+	SetAmbientSH(data, globals::game::smState->directionalAmbientTransform);
+	sharedDataCB->Update(data);
+	// Feature settings that depend on interior/exterior (IBL replaces the cell's ambient with the
+	// sky's outdoors and with a static menu IBL in passes that aren't the world's; it is meant to be
+	// off in interiors).
+	Util::SetInteriorOverride(a_interior);
+	portalSharedDataActive = true;  // read by the features while building their data
+	{
+		auto [features, size] = GetFeatureBufferData(false);
+		featureDataCB->Update(features, size);
+	}
+	globals::features::ibl.BindForPortal(!a_interior);
+}
+
+void State::EndPortalSharedData()
+{
+	portalSharedDataActive = false;
+	Util::SetInteriorOverride(std::nullopt);
+	// The world's own binding back: bound by the IBL prepass outdoors, none indoors.
+	globals::features::ibl.BindForPortal(!Util::IsInterior());
+	sharedDataCB->Update(sharedData);
+	auto [features, size] = GetFeatureBufferData(lastFeatureDataInWorld);
+	featureDataCB->Update(features, size);
+}
+
 void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] bool a_prepass)
 {
 	if (preExposureFrame != frameCount) {
@@ -1665,6 +1818,8 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			data.HideSky = globals::game::sky->flags.any(RE::Sky::Flags::kHideSky);
 		else
 			data.HideSky = false;
+		// SeamlessSkyrim's sectors: inside an interior placed in the world there is no sky either.
+		data.HideSky = data.HideSky || (data.InInterior && !(RE::TES::GetSingleton() && RE::TES::GetSingleton()->interiorCell) && Util::IsInterior());
 
 		data.InMapMenu = isMapMenuOpen;
 
@@ -1719,21 +1874,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			}
 		}
 
-		// DALC to SH
-		const auto& m = dalcTransform.rotate;
-		const auto& t = dalcTransform.translate;
-		float3 dalcColors[6];
-		dalcColors[0] = float3{ m.entry[0][0] + t.x, m.entry[1][0] + t.y, m.entry[2][0] + t.z };     // +X
-		dalcColors[1] = float3{ -m.entry[0][0] + t.x, -m.entry[1][0] + t.y, -m.entry[2][0] + t.z };  // -X
-		dalcColors[2] = float3{ m.entry[0][1] + t.x, m.entry[1][1] + t.y, m.entry[2][1] + t.z };     // +Y
-		dalcColors[3] = float3{ -m.entry[0][1] + t.x, -m.entry[1][1] + t.y, -m.entry[2][1] + t.z };  // -Y
-		dalcColors[4] = float3{ m.entry[0][2] + t.x, m.entry[1][2] + t.y, m.entry[2][2] + t.z };     // +Z
-		dalcColors[5] = float3{ -m.entry[0][2] + t.x, -m.entry[1][2] + t.y, -m.entry[2][2] + t.z };  // -Z
-
-		SphericalHarmonics::SH2Color dalcSH = SphericalHarmonics::DALCToSH(dalcColors);
-		data.AmbientSHR = { dalcSH.r.c0, dalcSH.r.c1[0], dalcSH.r.c1[1], dalcSH.r.c1[2] };
-		data.AmbientSHG = { dalcSH.g.c0, dalcSH.g.c1[0], dalcSH.g.c1[1], dalcSH.g.c1[2] };
-		data.AmbientSHB = { dalcSH.b.c0, dalcSH.b.c1[0], dalcSH.b.c1[1], dalcSH.b.c1[2] };
+		SetAmbientSH(data, dalcTransform);
 
 		data.HDRData = globals::features::hdrDisplay.GetSharedDataHDR();
 
@@ -1745,10 +1886,42 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		data.MasserColor = lighting.masser.GetColor();
 		data.SecundaColor = lighting.secunda.GetColor();
 		data.TonemapOwner = static_cast<uint>(postProcessingFallback ? TonemapOwner::kPostProcessingFallback : GetTonemapOwner());
-		sharedDataCB->Update(data);
+
+		// SeamlessSkyrim merged doors, in world coordinates (the shader makes them camera-relative).
+		if (SeamlessAnyRoom() && SeamlessMergeDebug() != 2) {
+			// w: the sun's shadows are on for the merged street alone (SeamlessPortal_SetInteriorSun).
+			data.SeamlessParams = { 1.0f, 0.0f, seamlessRooms[0].enabled && seamlessRooms[0].cameraInside ? 1.0f : 0.0f, globals::features::interiorSun.seamlessSun ? 1.0f : 0.0f };
+			for (int room = 0; room < kSeamlessRooms; ++room) {
+				const auto& door = seamlessRooms[room];
+				data.SeamlessDoorPlane[room] = { door.normal.x, door.normal.y, door.normal.z, door.enabled ? 1.0f : 0.0f };
+				data.SeamlessDoorCenter[room] = { door.center.x, door.center.y, door.center.z, door.halfWidth };
+				data.SeamlessDoorRight[room] = { door.right.x, door.right.y, door.right.z, door.halfHeight };
+				if (door.enabled && door.hasLighting) {
+					const float* l = door.lighting;
+					data.SeamlessRemoteDirColor[room] = { l[0], l[1], l[2], 1.0f };
+					data.SeamlessRemoteDirDirection[room] = { l[3], l[4], l[5], l[18] };
+					for (int row = 0; row < 3; ++row) {
+						data.SeamlessRemoteAmbient[room * 3 + row] = { l[6 + row * 4], l[7 + row * 4], l[8 + row * 4], l[9 + row * 4] };
+					}
+				}
+			}
+			const auto& seamlessDoor = seamlessRooms[0];
+			if (seamlessDoor.hasFog) {
+				const float* f = seamlessDoor.fog;
+				const float  range = std::max(f[1] - f[0], 1.0f);
+				data.SeamlessRemoteFogParam = { f[0] / range, 1.0f / range, f[2], f[3] };
+				data.SeamlessRemoteFogNear = { f[4], f[5], f[6], 1.0f };
+				data.SeamlessRemoteFogFar = { f[7], f[8], f[9], 0.0f };
+			}
+		}
+
+		if (!portalSharedDataActive) {
+			sharedDataCB->Update(data);
+		}
 	}
 
-	{
+	lastFeatureDataInWorld = a_inWorld;
+	if (!portalSharedDataActive) {
 		auto [data, size] = GetFeatureBufferData(a_inWorld);
 
 		featureDataCB->Update(data, size);

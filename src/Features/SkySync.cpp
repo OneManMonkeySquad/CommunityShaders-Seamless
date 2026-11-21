@@ -615,6 +615,27 @@ float SkySync::GetSunDistance(const RE::Sky* sky) const
 	return distance < FLT_EPSILON ? SunPeakDistance : distance;
 }
 
+bool SkySync::OutdoorSunDirection(const float a_hour, [[maybe_unused]] const RE::NiPoint3& a_vanillaSunPosition, RE::NiPoint3& o_towardSun) const
+{
+	const auto sky = RE::Sky::GetSingleton();
+	const auto climate = sky ? sky->currentClimate : nullptr;
+	if (!loaded || !settings.Enabled || !climate)
+		return false;
+
+	// Update's sun at a_hour: its path (vanilla's or the alternate one, computed here, hence the
+	// vanilla position is not needed), the moons taking over below the horizon, the low sun held
+	// at the minimum shadow elevation, and SetLighting's clamp.
+	const auto& timing = climate->timing;
+	const RE::NiPoint3 sunDir = GetSunDirectionAtHour(timing, a_hour);
+	if (GetHeightAboveHorizon(sunDir) < 0.0f)
+		return false;
+	RE::NiPoint3 dir = sunDir;
+	HoldLowSunDirection(timing, a_hour, sunDir, dir);
+	ShadowFader::ClampDirection(dir);
+	o_towardSun = dir;
+	return true;
+}
+
 void SkySync::SetSunAngle()
 {
 	switch (static_cast<SunPath>(settings.SunPath)) {

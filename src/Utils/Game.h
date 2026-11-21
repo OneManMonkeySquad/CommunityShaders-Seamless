@@ -221,6 +221,12 @@ namespace Util
 	float GetBillboardHalfTan(const RE::NiAVObject* a_billboard, const RE::NiPoint3& a_viewer, float a_fallback);
 
 	/**
+	 * @brief SeamlessSkyrim: while a door portal is drawn, "interior" describes the space seen
+	 * through it, not the one the player is in (nothing = no override).
+	 */
+	void SetInteriorOverride(std::optional<bool> a_interior);
+
+	/**
 	 * @brief Converts a 2D world position to cell coordinates.
 	 *
 	 * @param worldPos The world position as a 2D point.

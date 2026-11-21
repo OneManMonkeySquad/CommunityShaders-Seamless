@@ -90,6 +90,13 @@ public:
 	eastl::unique_ptr<Texture2D> staticDiffuseIBLTexture = nullptr;
 	eastl::unique_ptr<Texture2D> staticSpecularIBLTexture = nullptr;
 
+	/** @brief SeamlessSkyrim: the IBL textures were filled outdoors at least once (they keep the last
+	 *  outdoor sky while the player is indoors, where the prepass doesn't run). */
+	bool computedOutdoors = false;
+	/** @brief SeamlessSkyrim: around a portal pass, binds the IBL textures (the last outdoor sky) for an
+	 *  outdoor view, or unbinds them; also used to restore the world's binding afterwards. */
+	void BindForPortal(bool a_outdoors);
+
 	/** @brief Builds the GPU constant-buffer data, forcing EnableIBL off when IsDisabledForCurrentScene(). */
 	PerFrame GetCommonBufferData() const;
 	/** @brief Returns true when IBL should be suppressed in the current scene per the DisableIn* toggles (loading screens, world map). */

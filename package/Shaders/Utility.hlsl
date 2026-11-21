@@ -2,6 +2,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/LodLandscape.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/Permutation.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
@@ -71,6 +72,7 @@ struct VS_OUTPUT
 	float Depth: TEXCOORD2;
 #	endif
 #endif
+
 };
 
 #ifdef VSHADER
@@ -150,14 +152,17 @@ VS_OUTPUT main(VS_INPUT input)
 	positionCS.z = max(0, positionCS.z);
 #		endif
 
-#		if defined(LOD_LANDSCAPE)
-	vsout.PositionCS = LodLandscape::AdjustLodLandscapeVertexPositionCS(positionCS);
-#		elif defined(RENDER_SHADOWMAP_PB)
+	// The paraboloid projection first: SeamlessSkyrim draws distant land inside an interior, where
+	// a point light's paraboloid shadow map takes it in. With the land branch first, that
+	// permutation left positionCSPerspective undeclared and failed to compile.
+#		if defined(RENDER_SHADOWMAP_PB)
 	float3 positionCSPerspective = positionCS.xyz / positionCS.w;
 	float3 shadowDirection = normalize(normalize(positionCSPerspective) + float3(0, 0, ParabolaParam.y));
 	vsout.PositionCS.xy = shadowDirection.xy / shadowDirection.z;
 	vsout.PositionCS.z = ParabolaParam.x * length(positionCSPerspective);
 	vsout.PositionCS.w = positionCS.w;
+#		elif defined(LOD_LANDSCAPE)
+	vsout.PositionCS = LodLandscape::AdjustLodLandscapeVertexPositionCS(positionCS);
 #		else
 	vsout.PositionCS = positionCS;
 #		endif
@@ -430,6 +435,28 @@ float SampleDualParaboloidShadowPCF(Texture2DArray<float4> tex, SamplerCompariso
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
+
+#	if !defined(RENDER_SHADOWMAP) && !defined(RENDER_SHADOWMAP_PB) && !defined(RENDER_SHADOWMASK_ANY)
+	// SeamlessSkyrim: the depth passes of the main view must leave out what the lighting pass
+	// leaves out (see SharedData::SeamlessDoorClips), or the masked shapes still hide what is behind them.
+	// The position comes from the pixel's depth, not from a vertex shader output: any change to the
+	// vertex shader shifts its rounding, and the lighting pass (depth test EQUAL) then z-fights
+	// with this pass (white, scribbled ground).
+	// Opaque shapes are drawn into shadow maps with this same pixel shader (only the vertex
+	// shader is the shadow map's): there the pixel is the light's, not the camera's, and taken
+	// through the camera's matrices it landed anywhere. The street merged into an interior lost
+	// the sun's shadows of everything solid (the well, the stalls, the people), keeping only
+	// those of alpha-tested shapes (pennants, hair), whose shadow map pixel shader has no mask.
+	const bool shadowMap = Permutation::VertexShaderDescriptor & (1 << 14);  // RenderShadowmap
+	if (!shadowMap && (SharedData::SeamlessParams.x > 0 || any(SharedData::SeamlessPortalClip.xyz))) {
+		if (SharedData::SeamlessPortalClips(SharedData::SeamlessPixelPosition(input.PositionCS)))
+			discard;
+		if (SharedData::SeamlessParams.x > 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessUnmasked) &&
+			SharedData::SeamlessDoorClips(SharedData::SeamlessPixelPosition(input.PositionCS), Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessPlace),
+				(Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3))
+			discard;
+	}
+#	endif
 
 #	if defined(ADDITIONAL_ALPHA_MASK)
 	uint2 alphaMask = input.PositionCS.xy;
