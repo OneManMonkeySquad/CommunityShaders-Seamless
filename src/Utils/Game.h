@@ -269,6 +269,12 @@ namespace Util
 	void ForEachGridCell(const std::function<void(RE::TESObjectCELL& cell, int32_t x, int32_t y)>& visit);
 
 	/**
+	 * @brief SeamlessSkyrim: while a door portal is drawn, "interior" describes the space seen
+	 * through it, not the one the player is in (nothing = no override).
+	 */
+	void SetInteriorOverride(std::optional<bool> a_interior);
+
+	/**
 	 * @brief Converts a 2D world position to cell coordinates.
 	 *
 	 * @param worldPos The world position as a 2D point.

@@ -91,6 +91,11 @@ namespace Permutation
 		static const uint WaterFlowmapAtlas = (1 << 15);
 		static const uint HairNormalFlow = (1 << 16);
 		static const uint LeafCards = (1 << 17);
+		static const uint SeamlessRemote = (1 << 18);    // SeamlessSkyrim: shape of the space merged in behind a door
+		static const uint SeamlessUnmasked = (1 << 19);  // SeamlessSkyrim: drawn on both sides of the doorway (the player)
+		static const uint SeamlessPlace = (1 << 20);     // SeamlessSkyrim: shape of a place in the world: masked at its doorway, lit as any
+		static const uint SeamlessOutdoor = (1 << 21);   // SeamlessSkyrim: outdoor shape seen from inside a place: lit by SeamlessRemote*
+		static const uint SeamlessRoomShift = 22;        // SeamlessSkyrim: bits 22-23, which merged room a SeamlessRemote shape is in
 	}
 
 	namespace ExtraFeatureFlags
