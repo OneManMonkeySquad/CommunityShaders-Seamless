@@ -474,8 +474,29 @@ namespace Util
 		return bound.radius * 0.70710678f / distance;
 	}
 
+	namespace
+	{
+		std::optional<bool> interiorOverride;
+	}
+
+	void SetInteriorOverride(std::optional<bool> a_interior)
+	{
+		interiorOverride = a_interior;
+	}
+
 	bool IsInterior()
 	{
+		if (interiorOverride)
+			return *interiorOverride;
+		// SeamlessSkyrim: an interior placed in its worldspace (a sector) is drawn as an interior while
+		// the camera is inside it, although the player's cell is an exterior one.
+		static const auto sectorInterior = [] {
+			using Interior_t = bool (*)();
+			auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+			return module ? reinterpret_cast<Interior_t>(GetProcAddress(module, "SeamlessSector_InteriorView")) : nullptr;
+		}();
+		if (sectorInterior && sectorInterior())
+			return true;
 		auto tes = RE::TES::GetSingleton();
 		if (tes && !tes->interiorCell) {
 			if (auto worldSpace = tes->GetRuntimeData2().worldSpace) {

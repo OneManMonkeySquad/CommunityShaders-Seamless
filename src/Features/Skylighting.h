@@ -73,7 +73,7 @@ public:
 		float MinDiffuseVisibility;
 		float MinSpecularVisibility;
 		uint AccumulateOcclusion;  // 0 on zenith frames, whose capture is not a sky visibility sample
-		uint _pad2;
+		uint SeamlessSettle;       // SeamlessSkyrim: 1 for the probe updates after walking out of a doorway
 	};
 	static_assert(sizeof(SkylightingCB) % 16 == 0);
 
@@ -124,6 +124,8 @@ public:
 	bool zenithFrame = false;
 	// The capture is relative to the main camera, whose eye is only current in the next in-world buffer update.
 	bool zenithEyePending = false;
+	// SeamlessSkyrim: frames left in which the probes are settled at once (SeamlessPortal_SettleSkylighting).
+	std::atomic<int> seamlessSettleFrames = 0;
 
 	/** @brief Clears the accumulation frames array to force a full rebuild of skylighting probes. */
 	void ResetSkylighting();
