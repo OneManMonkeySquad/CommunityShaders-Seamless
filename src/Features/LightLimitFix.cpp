@@ -285,53 +285,81 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		uint32_t     index;  // into converted (kept apart: LightData is over-aligned)
 		RE::NiLight* niLight;
 	};
+	// Each scene's lights converted once per frame, not once per shape: a big room merged into the
+	// street (Understone Keep: ~150 lights, thousands of shapes) spent a third of the main thread
+	// converting lights for shapes they don't reach.
+	struct SceneLights
+	{
+		RE::ShadowSceneNode*                    scene;
+		uint32_t                                frame;
+		eastl::vector<LightData>                lights;  // converted, lodDimmer applied, shadow flag dropped
+		eastl::vector<RE::NiPointer<RE::BSLight>> sources;  // held: SeamlessSkyrim may drop a light between passes
+	};
+	static eastl::vector<SceneLights> sceneLights;  // the portal scene and the merged rooms': a few
+	auto cached = std::find_if(sceneLights.begin(), sceneLights.end(), [&](const SceneLights& a) { return a.scene == scene; });
+	if (cached == sceneLights.end()) {
+		sceneLights.push_back({ scene, UINT32_MAX, {}, {} });
+		cached = sceneLights.end() - 1;
+	}
+	if (cached->frame != globals::state->frameCount) {
+		cached->frame = globals::state->frameCount;
+		cached->lights.clear();
+		cached->sources.clear();
+		auto& isl = globals::features::inverseSquareLighting;
+		auto  convert = [&](RE::BSLight* a_light) {
+			auto* niLight = a_light ? a_light->light.get() : nullptr;
+			if (!niLight)
+				return;
+			auto& runtimeData = niLight->GetLightRuntimeData();
+
+			// Convert before testing the reach: inverse-square lights (most of a Lux interior) keep
+			// 1 in radius.x and get their real radius from the ISL conversion. Testing radius.x
+			// dropped every one of them and left such interiors lit by their dim ambient alone.
+			LightData light{};
+			light.color = { runtimeData.diffuse.red, runtimeData.diffuse.green, runtimeData.diffuse.blue };
+			light.lightFlags = std::bit_cast<LightFlags>(runtimeData.ambient.red);
+			if (isl.loaded) {
+				isl.ProcessLight(light, a_light, niLight);
+			} else {
+				light.radius = runtimeData.radius.x;
+				light.fade = runtimeData.fade;
+			}
+			if (light.lightFlags.any(LightFlags::Disabled))
+				return;
+			light.fade *= a_light->lodDimmer;
+			// Drop the shadow flag so the shader doesn't sample a shadow mask.
+			light.lightFlags.reset(LightFlags::Shadow);
+			cached->lights.push_back(light);
+			cached->sources.emplace_back(a_light);
+		};
+		auto& sceneData = scene->GetRuntimeData();
+		for (auto& light : sceneData.activeLights)
+			convert(light.get());
+		for (auto& light : sceneData.activeShadowLights)
+			convert(light.get());
+	}
+
 	static eastl::vector<Candidate> candidates;
 	static eastl::vector<LightData> converted;
 	candidates.clear();
 	converted.clear();
-
-	auto&       isl = globals::features::inverseSquareLighting;
 	const auto& bound = a_pass->geometry->worldBound;
-	auto consider = [&](RE::BSLight* a_light) {
-		auto* niLight = a_light ? a_light->light.get() : nullptr;
-		if (!niLight)
-			return;
-		auto& runtimeData = niLight->GetLightRuntimeData();
-
-		// Convert before testing the reach: inverse-square lights (most of a Lux interior) keep
-		// 1 in radius.x and get their real radius from the ISL conversion. Testing radius.x
-		// dropped every one of them and left such interiors lit by their dim ambient alone.
-		LightData light{};
-		light.color = { runtimeData.diffuse.red, runtimeData.diffuse.green, runtimeData.diffuse.blue };
-		light.lightFlags = std::bit_cast<LightFlags>(runtimeData.ambient.red);
-		if (isl.loaded) {
-			isl.ProcessLight(light, a_light, niLight);
-		} else {
-			light.radius = runtimeData.radius.x;
-			light.fade = runtimeData.fade;
-		}
-		if (light.lightFlags.any(LightFlags::Disabled))
-			return;
+	for (size_t i = 0; i < cached->lights.size(); i++) {
+		auto* source = cached->sources[i].get();
+		auto* niLight = source->light.get();
 		const float distance = niLight->world.translate.GetDistance(bound.center) - bound.radius;
-		if (distance >= light.radius)
-			return;
-		light.fade *= a_light->lodDimmer;
+		if (distance >= cached->lights[i].radius)
+			continue;
+		LightData light = cached->lights[i];
 		// No shadow maps exist for this view. A shadow-casting light (Lux puts strong ones above
 		// roofs and behind windows) would then light everything in its radius through walls;
 		// SeamlessSkyrim estimates how much of it reaches this object instead.
-		if (a_light->IsShadowLight() && portalLightVisibility) {
+		if (source->IsShadowLight() && portalLightVisibility) {
 			light.fade *= portalLightVisibility(a_pass->geometry, niLight);
 		}
-		// Drop the shadow flag so the shader doesn't sample a shadow mask.
-		light.lightFlags.reset(LightFlags::Shadow);
 		candidates.push_back({ distance, static_cast<uint32_t>(converted.size()), niLight });
 		converted.push_back(light);
-	};
-	auto& sceneData = scene->GetRuntimeData();
-	for (auto& light : sceneData.activeLights)
-		consider(light.get());
-	for (auto& light : sceneData.activeShadowLights)
-		consider(light.get());
+	}
 
 	const auto count = std::min<size_t>(candidates.size(), std::size(strictLightDataTemp.StrictLights));
 	std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(),
