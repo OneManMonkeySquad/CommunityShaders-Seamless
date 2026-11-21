@@ -487,6 +487,13 @@ void ScreenSpaceShadows::PostPrepass()
 
 	if (drawShadows)
 		DrawShadows();
+	else if (sky && bendSettings.Enable)
+		// SeamlessSkyrim: the variant is queued while not drawn (indoors), not on first use. That
+		// was the first outdoor frame after loading indoors: behind a load door the frame is
+		// hidden, through a seamless door the street lacked its contact shadows until the
+		// compile was done. Not at startup: the sample count follows the dynamic resolution,
+		// which an upscaler only sets once in game.
+		GetComputeRaymarch();
 
 	auto view = screenSpaceShadowsTexture->srv.get();
 	context->PSSetShaderResources(45, 1, &view);
