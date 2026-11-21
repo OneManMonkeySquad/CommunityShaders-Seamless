@@ -482,8 +482,9 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 	if (!portalPass && !mergedShape)
 		return false;
 	scene = portalScene;
+	const int room = mergedShape ? static_cast<int>((descriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::SeamlessRoom)) >> State::kSeamlessRoomShift) : -1;
 	if (mergedShape && mergedRoomScene) {
-		scene = mergedRoomScene(static_cast<int>((descriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::SeamlessRoom)) >> State::kSeamlessRoomShift));
+		scene = mergedRoomScene(room);
 		if (!scene)
 			return false;
 	}
@@ -500,6 +501,7 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 	struct SceneLights
 	{
 		RE::ShadowSceneNode*                    scene;
+		int                                     room;  // merged behind that door; -1: the portal pass
 		uint32_t                                frame;
 		eastl::vector<LightData>                lights;  // converted, lodDimmer applied, shadow flag dropped
 		eastl::vector<RE::NiPointer<RE::BSLight>> sources;  // held: SeamlessSkyrim may drop a light between passes
@@ -509,9 +511,9 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		eastl::vector<float4>                   reach;   // position, radius
 	};
 	static eastl::vector<SceneLights> sceneLights;  // the portal scene and the merged rooms': a few
-	auto cached = std::find_if(sceneLights.begin(), sceneLights.end(), [&](const SceneLights& a) { return a.scene == scene; });
+	auto cached = std::find_if(sceneLights.begin(), sceneLights.end(), [&](const SceneLights& a) { return a.scene == scene && a.room == room; });
 	if (cached == sceneLights.end()) {
-		sceneLights.push_back({ scene, UINT32_MAX, {}, {}, {} });
+		sceneLights.push_back({ scene, room, UINT32_MAX, {}, {}, {} });
 		cached = sceneLights.end() - 1;
 	}
 	if (cached->frame != globals::state->frameCount) {
@@ -520,7 +522,38 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		cached->sources.clear();
 		cached->reach.clear();
 		auto& isl = globals::features::inverseSquareLighting;
-		auto  convert = [&](RE::BSLight* a_light) {
+		// A merged room is seen only through its doorway (SeamlessDoorClips cuts it there): a light
+		// whose reach doesn't touch that space lights nothing seen, and is left out for the frame.
+		// Understone Keep has ~150 lights; a handful reach what its doorway shows.
+		struct Plane
+		{
+			RE::NiPoint3 normal;
+			float        offset;
+		};
+		eastl::fixed_vector<Plane, 5, false> seen;
+		if (room >= 0 && room < State::kSeamlessRooms) {
+			const auto& door = globals::state->seamlessRooms[room];
+			const auto  eye = eyePositionCached;
+			if (door.enabled && !door.cameraInside && (door.center - eye).Dot(door.normal) > 0.0f) {
+				const auto through = [&](const RE::NiPoint3& a_point, RE::NiPoint3 a_normal) {
+					a_normal.Unitize();
+					return Plane{ a_normal, -a_normal.Dot(a_point) };
+				};
+				const auto edge = [&](const RE::NiPoint3& a_edgePoint, const RE::NiPoint3& a_along) {
+					auto plane = through(eye, (a_edgePoint - eye).Cross(a_along));
+					return plane.normal.Dot(door.center) + plane.offset >= 0.0f ? plane : Plane{ -plane.normal, -plane.offset };
+				};
+				const RE::NiPoint3 up{ 0.0f, 0.0f, 1.0f };
+				seen.push_back(through(door.center, door.normal));
+				seen.push_back(edge(door.center + door.right * door.halfWidth, up));
+				seen.push_back(edge(door.center - door.right * door.halfWidth, up));
+				seen.push_back(edge(door.center + up * door.halfHeight, door.right));
+				seen.push_back(edge(door.center - up * door.halfHeight, door.right));
+			}
+		}
+		// As SeamlessSkyrim's cull trusts bounds (kBoundSlack).
+		constexpr float kSlack = 50.0f;
+		auto convert = [&](RE::BSLight* a_light) {
 			auto* niLight = a_light ? a_light->light.get() : nullptr;
 			if (!niLight)
 				return;
@@ -540,6 +573,10 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 			}
 			if (light.lightFlags.any(LightFlags::Disabled))
 				return;
+			for (const auto& plane : seen) {
+				if (plane.normal.Dot(niLight->world.translate) + plane.offset < -(light.radius + kSlack))
+					return;
+			}
 			light.fade *= a_light->lodDimmer;
 			// Drop the shadow flag so the shader doesn't sample a shadow mask.
 			light.lightFlags.reset(LightFlags::Shadow);
