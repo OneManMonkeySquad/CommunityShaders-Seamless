@@ -42,6 +42,9 @@ public:
 	Settings settings;
 
 	std::atomic<bool> isInteriorWithSun = false;
+	// SeamlessSkyrim (SeamlessPortal_SetInteriorSun): the street merged into the interior the
+	// player is in needs the sun's light and shadows, whatever the cell's own flags say.
+	std::atomic<bool> seamlessSun = false;
 
 	/** @brief Hook that intercepts world space queries to enable/disable interior sun based on cell flags. */
 	struct GetWorldSpace
@@ -73,7 +76,8 @@ public:
 	{
 		if (isInteriorWithSun && settings.ForceDoubleSidedRendering && technique & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmap)) {
 			const auto flags = pass->shaderProperty->flags;
-			const auto renderTwoSided = flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided) || flags.none(RE::BSShaderProperty::EShaderPropertyFlag::kAssumeShadowmask, RE::BSShaderProperty::EShaderPropertyFlag::kSkinned);
+			const bool ownTwoSided = flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided);
+			const auto renderTwoSided = ownTwoSided || (flags.none(RE::BSShaderProperty::EShaderPropertyFlag::kAssumeShadowmask, RE::BSShaderProperty::EShaderPropertyFlag::kSkinned) && !IsSeamlessStreetShape(pass));
 			if (renderTwoSided && *rasterStateCullMode != 0) {
 				*rasterStateCullMode = 0;
 				globals::game::stateUpdateFlags->set(RE::BSGraphics::DIRTY_RASTER_CULL_MODE);
@@ -113,6 +117,13 @@ public:
 	 * @return True if the cell is an interior configured for sun and sky lighting with sunlight shadows.
 	 */
 	static bool IsInteriorWithSun(const RE::TESObjectCELL* cell);
+	/**
+	 * @brief SeamlessSkyrim: whether the pass draws a shape of the street merged into the interior.
+	 * Those keep their own sidedness in shadow maps, as outdoors: the street's houses stand around the
+	 * room merged with them (the room's own house among them), and drawn two-sided their walls, seen
+	 * from inside, shut out the room's own lights.
+	 */
+	bool IsSeamlessStreetShape(const RE::BSRenderPass* pass) const;
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
 	virtual bool IsCore() const override { return true; };
