@@ -503,17 +503,22 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		uint32_t                                frame;
 		eastl::vector<LightData>                lights;  // converted, lodDimmer applied, shadow flag dropped
 		eastl::vector<RE::NiPointer<RE::BSLight>> sources;  // held: SeamlessSkyrim may drop a light between passes
+		// Where each light is and how far it reaches, side by side: the reach test below runs for
+		// every light and every shape, and following each light's pointers to its position was
+		// most of its cost.
+		eastl::vector<float4>                   reach;   // position, radius
 	};
 	static eastl::vector<SceneLights> sceneLights;  // the portal scene and the merged rooms': a few
 	auto cached = std::find_if(sceneLights.begin(), sceneLights.end(), [&](const SceneLights& a) { return a.scene == scene; });
 	if (cached == sceneLights.end()) {
-		sceneLights.push_back({ scene, UINT32_MAX, {}, {} });
+		sceneLights.push_back({ scene, UINT32_MAX, {}, {}, {} });
 		cached = sceneLights.end() - 1;
 	}
 	if (cached->frame != globals::state->frameCount) {
 		cached->frame = globals::state->frameCount;
 		cached->lights.clear();
 		cached->sources.clear();
+		cached->reach.clear();
 		auto& isl = globals::features::inverseSquareLighting;
 		auto  convert = [&](RE::BSLight* a_light) {
 			auto* niLight = a_light ? a_light->light.get() : nullptr;
@@ -540,6 +545,8 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 			light.lightFlags.reset(LightFlags::Shadow);
 			cached->lights.push_back(light);
 			cached->sources.emplace_back(a_light);
+			const auto& at = niLight->world.translate;
+			cached->reach.push_back({ at.x, at.y, at.z, light.radius });
 		};
 		auto& sceneData = scene->GetRuntimeData();
 		for (auto& light : sceneData.activeLights)
@@ -553,13 +560,16 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 	candidates.clear();
 	converted.clear();
 	const auto& bound = a_pass->geometry->worldBound;
-	for (size_t i = 0; i < cached->lights.size(); i++) {
-		auto* source = cached->sources[i].get();
-		auto* niLight = source->light.get();
-		const float distance = niLight->world.translate.GetDistance(bound.center) - bound.radius;
-		if (distance >= cached->lights[i].radius)
+	for (size_t i = 0; i < cached->reach.size(); i++) {
+		const auto& reach = cached->reach[i];
+		const float  dx = reach.x - bound.center.x, dy = reach.y - bound.center.y, dz = reach.z - bound.center.z;
+		const float  within = reach.w + bound.radius;
+		if (dx * dx + dy * dy + dz * dz >= within * within)
 			continue;
-		LightData light = cached->lights[i];
+		const float distance = std::sqrt(dx * dx + dy * dy + dz * dz) - bound.radius;
+		auto*       source = cached->sources[i].get();
+		auto*       niLight = source->light.get();
+		LightData   light = cached->lights[i];
 		// No shadow maps exist for this view. A shadow-casting light (Lux puts strong ones above
 		// roofs and behind windows) would then light everything in its radius through walls;
 		// SeamlessSkyrim estimates how much of it reaches this object instead.
