@@ -18,6 +18,36 @@ void HiZPyramid::SetupResources()
 
 	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&samplerDesc, pointClampSampler.put()));
 	Util::SetResourceName(pointClampSampler.get(), "HiZPyramid::PointClampSampler");
+	// SeamlessSkyrim: compiled now, not on first use. First used on the first outdoor frame after
+	// loading indoors; behind a load door that frame is hidden, through a seamless door it was a
+	// 100-300 ms stall mid-walk.
+	CompileShaders();
+}
+
+bool HiZPyramid::CompileShaders()
+{
+	if (!baseCS) {
+		if (baseCSFailed)
+			return false;
+
+		baseCS.attach(static_cast<ID3D11ComputeShader*>(
+			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\GrassHiZCS.hlsl", {}, "cs_5_0")));
+		if (!baseCS) {
+			baseCSFailed = true;
+			logger::error("[HiZ Pyramid] HiZ CS load failed — occlusion culling disabled");
+			return false;
+		}
+	}
+
+	if (!spdCS && !spdCSFailed) {
+		spdCS.attach(static_cast<ID3D11ComputeShader*>(
+			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\SPD.hlsl", {}, "cs_5_0")));
+		if (!spdCS) {
+			spdCSFailed = true;
+			logger::error("[HiZ Pyramid] SPD load failed — large instances will not be occlusion culled");
+		}
+	}
+	return true;
 }
 
 void HiZPyramid::ClearShaderCache()
@@ -175,29 +205,10 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 	// Preserve fractional tiles to keep UVs aligned with source depth.
 	uvScale = float2{ (float)srcW / kDownsampleFactor, (float)srcH / kDownsampleFactor };
 
-	if (!baseCS) {
-		if (baseCSFailed)
-			return false;
-
-		baseCS.attach(static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\GrassHiZCS.hlsl", {}, "cs_5_0")));
-		if (!baseCS) {
-			baseCSFailed = true;
-			logger::error("[HiZ Pyramid] HiZ CS load failed — occlusion culling disabled");
-			return false;
-		}
-	}
+	if (!CompileShaders())
+		return false;
 
 	ID3D11ShaderResourceView* terrainSRV = usingLiveDepth ? GetTerrainDepthSRV() : nullptr;
-
-	if (!spdCS && !spdCSFailed) {
-		spdCS.attach(static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\SPD.hlsl", {}, "cs_5_0")));
-		if (!spdCS) {
-			spdCSFailed = true;
-			logger::error("[HiZ Pyramid] SPD load failed — large instances will not be occlusion culled");
-		}
-	}
 
 	float invTexW = 1.0f / std::max(1.0f, screenSize.x);
 	float invTexH = 1.0f / std::max(1.0f, screenSize.y);
