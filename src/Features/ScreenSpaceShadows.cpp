@@ -61,6 +61,7 @@ void ScreenSpaceShadows::InvalidateRaymarchShaders()
 
 void ScreenSpaceShadows::ClearShaderCache()
 {
+	std::lock_guard lock(raymarchLock);
 	InvalidateRaymarchShaders();
 }
 
@@ -84,6 +85,7 @@ uint ScreenSpaceShadows::GetScaledSampleCount()
 
 ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarch()
 {
+	std::lock_guard lock(raymarchLock);
 	uint scaledSampleCount = GetScaledSampleCount();
 
 	if (scaledSampleCount != lastCompiledSampleCount) {
@@ -238,10 +240,28 @@ void ScreenSpaceShadows::Prepass()
 	if (auto sky = globals::game::sky)
 		if (bendSettings.Enable && sky->mode.get() == RE::Sky::Mode::kFull) {
 			DrawShadows();
+		} else if (bendSettings.Enable) {
+			PrecompileRaymarch();
 		}
 
 	auto view = screenSpaceShadowsTexture->srv.get();
 	context->PSSetShaderResources(45, 1, &view);
+}
+
+void ScreenSpaceShadows::PrecompileRaymarch()
+{
+	// SeamlessSkyrim: compiled while not drawn (indoors), not on first use. That was the first
+	// outdoor frame after loading indoors: behind a load door the frame is hidden, through a seamless
+	// door it was a ~150 ms stall mid-walk. Not at startup: the sample count follows the dynamic
+	// resolution, which an upscaler only sets once in game. A hint read without the lock; the
+	// compile itself checks again under it.
+	if ((raymarchCS && GetScaledSampleCount() == lastCompiledSampleCount) || raymarchCompiling.exchange(true)) {
+		return;
+	}
+	std::thread([this] {
+		GetComputeRaymarch();
+		raymarchCompiling = false;
+	}).detach();
 }
 
 void ScreenSpaceShadows::LoadSettings(json& o_json)

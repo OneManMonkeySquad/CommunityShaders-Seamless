@@ -77,14 +77,29 @@ static const float3 noise3D[32] = {
 		float visibility = srcOcclusionDepth.SampleCmpLevelZero(comparisonSampler, occlusionUV, cellCentreOS.z);
 
 		sh2 occlusionSH = SphericalHarmonics::Scale(SphericalHarmonics::Evaluate(settings.OcclusionDir.xyz), visibility * 4.0 * Math::PI);  // 4 pi from monte carlo
-		if (isValid) {
-			float lerpFactor = rcp(accumFrames);
-			sh2 prevProbeSH = unitSH;
-			if (accumFrames > 1)
-				prevProbeSH += (outProbeArray[dtid] - unitSH) * fadeInThreshold / min(fadeInThreshold, accumFrames - 1);  // inverse confidence
-			occlusionSH = lerp(prevProbeSH, occlusionSH, lerpFactor);
+		if (settings.SeamlessSettle) {
+			// SeamlessSkyrim: walked out of a doorway there was no loading screen to hide the fade-in,
+			// and the street was lit as if nothing stood over it, darkening for seconds. These frames,
+			// a probe is taken at full confidence from its first sample on, and the following ones
+			// are averaged into it. Stored as fadeInThreshold frames and up: what the fade-in below
+			// reads as fully confident, so the usual accumulation goes on from there.
+			uint prevFrames = isValid ? outAccumFramesArray[dtid] : 0;
+			if (prevFrames < (uint)fadeInThreshold) {
+				accumFrames = (uint)fadeInThreshold;
+			} else {
+				occlusionSH = lerp(outProbeArray[dtid], occlusionSH, rcp(prevFrames - (uint)fadeInThreshold + 2));
+				accumFrames = prevFrames + 1;
+			}
+		} else {
+			if (isValid) {
+				float lerpFactor = rcp(accumFrames);
+				sh2 prevProbeSH = unitSH;
+				if (accumFrames > 1)
+					prevProbeSH += (outProbeArray[dtid] - unitSH) * fadeInThreshold / min(fadeInThreshold, accumFrames - 1);  // inverse confidence
+				occlusionSH = lerp(prevProbeSH, occlusionSH, lerpFactor);
+			}
+			occlusionSH = lerp(unitSH, occlusionSH, min(fadeInThreshold, accumFrames) / fadeInThreshold);  // confidence fade in
 		}
-		occlusionSH = lerp(unitSH, occlusionSH, min(fadeInThreshold, accumFrames) / fadeInThreshold);  // confidence fade in
 
 		outProbeArray[dtid] = occlusionSH;
 		outAccumFramesArray[dtid] = accumFrames;

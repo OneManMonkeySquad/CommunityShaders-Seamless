@@ -77,6 +77,10 @@ public:
 	/** @brief Calculates the resolution-scaled and quantized sample count for the raymarch shader. */
 	uint GetScaledSampleCount();
 	uint lastCompiledSampleCount = 0;
+	/** @brief Compiles the raymarch shader for the current sample count on a background thread, if not done. */
+	void PrecompileRaymarch();
+	std::mutex       raymarchLock;  // GetComputeRaymarch, from the render thread and PrecompileRaymarch's
+	std::atomic_bool raymarchCompiling = false;
 	/**
 	 * @brief Returns the compiled raymarch compute shader, recompiling if the sample count changed.
 	 * @return The compiled ID3D11ComputeShader, or nullptr on failure.

@@ -9,6 +9,27 @@ void HiZPyramid::SetupResources()
 	paramsCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BaseParams>(), "GrassOptimizations::HiZParamsCB");
 }
 
+bool HiZPyramid::CompileShaders()
+{
+	// One variant only, since the only source is the game's R24_UNORM_X8_TYPELESS prepass copy.
+	if (!baseCS) {
+		baseCS = static_cast<ID3D11ComputeShader*>(
+			Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\GrassHiZCS.hlsl", {}, "cs_5_0"));
+		if (!baseCS) {
+			logger::error("[GRASS OPTIMIZATIONS] HiZ CS load failed — occlusion culling disabled");
+			return false;
+		}
+	}
+
+	if (!spdCS) {
+		spdCS = static_cast<ID3D11ComputeShader*>(
+			Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\SPD\\SPD.hlsl", {}, "cs_5_0"));
+		if (!spdCS)
+			logger::error("[GRASS OPTIMIZATIONS] SPD load failed — large instances will not be occlusion culled");
+	}
+	return true;
+}
+
 void HiZPyramid::ClearShaderCache()
 {
 	if (baseCS)
@@ -151,21 +172,8 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx)
 	width = validW;
 	height = validH;
 
-	// One variant only, since the only source is the game's R24_UNORM_X8_TYPELESS prepass copy.
-	if (!baseCS) {
-		baseCS = static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\GrassHiZCS.hlsl", {}, "cs_5_0"));
-		if (!baseCS) {
-			logger::error("[GRASS OPTIMIZATIONS] HiZ CS load failed — occlusion culling disabled");
-			return false;
-		}
-	}
-
-	if (!spdCS) {
-		spdCS = static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\SPD\\SPD.hlsl", {}, "cs_5_0"));
-		if (!spdCS)
-			logger::error("[GRASS OPTIMIZATIONS] SPD load failed — large instances will not be occlusion culled");
+	if (!CompileShaders()) {
+		return false;
 	}
 
 	// Threads past the rendered sub-rect read beyond it, so the base pass's out-of-bounds guard writes 1.0 there and neither the padding nor the unrendered margin can cull.

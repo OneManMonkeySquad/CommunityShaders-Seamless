@@ -213,7 +213,9 @@ void IBL::RegisterWeatherVariables()
 
 IBL::PerFrame IBL::GetCommonBufferData() const
 {
-	const bool sceneDisabled = IsDisabledForCurrentScene();
+	// SeamlessSkyrim: an outdoor view drawn from indoors has no IBL to use before the player has
+	// been outdoors once (loaded a game indoors).
+	const bool sceneDisabled = IsDisabledForCurrentScene() || (globals::state && globals::state->portalSharedDataActive && !computedOutdoors);
 	PerFrame data = {
 		.EnableIBL = sceneDisabled ? 0u : settings.EnableIBL,
 		.PreserveFogLuminance = settings.PreserveFogLuminance,
@@ -256,7 +258,10 @@ bool IBL::IsDisabledForCurrentScene() const
 	const bool inLoadingScreen = settings.DisableInLoadingScreen && state->IsMainOrLoadingMenuOpen();
 	const bool inWorldMap = settings.DisableInWorldMap && state->isMapMenuOpen;
 	const bool inInterior = settings.DisableInInteriors && Util::IsInterior();
-	return inLoadingScreen || inWorldMap || inInterior;
+	// SeamlessSkyrim portal passes aren't in the world pass, so IBL would use its static menu
+	// lighting in place of the space's own ambient there.
+	const bool inPortal = state->portalSharedDataActive;
+	return inLoadingScreen || inWorldMap || inInterior || inPortal;
 }
 
 void IBL::ReflectionsPrepass()
@@ -348,6 +353,20 @@ void IBL::Prepass()
 		ID3D11ShaderResourceView* views[2]{ envIBLTexture->srv.get(), skyIBLTexture->srv.get() };
 		context->PSSetShaderResources(76, 2, views);
 	}
+	computedOutdoors = true;
+}
+
+void IBL::BindForPortal(bool a_outdoors)
+{
+	// SeamlessSkyrim: the street seen through a doorway from indoors was lit without the sky's IBL
+	// (the textures weren't bound indoors), so it didn't match the street seen from outside. They
+	// still hold the sky of the last time the player was out, which is what the street looks like.
+	ID3D11ShaderResourceView* views[2]{ nullptr, nullptr };
+	if (a_outdoors && computedOutdoors && envIBLTexture && skyIBLTexture) {
+		views[0] = envIBLTexture->srv.get();
+		views[1] = skyIBLTexture->srv.get();
+	}
+	globals::d3d::context->PSSetShaderResources(76, 2, views);
 }
 
 void IBL::SetupResources()

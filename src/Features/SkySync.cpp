@@ -375,6 +375,41 @@ bool SkySync::Update(const RE::Sky* sky)
 	immediateTransitionReady = false;
 	return transitionCompleted;
 }
+
+bool SkySync::OutdoorSunDirection(const float a_hour, const RE::NiPoint3& a_vanillaSunPosition, RE::NiPoint3& o_towardSun) const
+{
+	const auto sky = RE::Sky::GetSingleton();
+	const auto climate = sky ? sky->currentClimate : nullptr;
+	if (!loaded || !settings.Enabled || !climate)
+		return false;
+
+	// The windows of Update, at a_hour.
+	const auto& timing = climate->timing;
+	const float sunriseBegin = timing.sunrise.begin / 6.0f;
+	const float sunsetMiddle = (timing.sunset.begin + timing.sunset.end) / 12.0f;
+	const float sunsetEnd = timing.sunset.end / 6.0f;
+	if (a_hour >= sunsetEnd || a_hour < sunriseBegin)
+		return false;
+
+	RE::NiPoint3 dir = a_vanillaSunPosition;
+	float dist = 0.0f;
+	if (settings.UseAlternateSunPath) {
+		const float sunrise = (timing.sunrise.begin / 6.0f + timing.sunrise.end / 6.0f) * 0.5f - 0.25f;
+		const float sunset = (timing.sunset.begin / 6.0f + timing.sunset.end / 6.0f) * 0.5f + 0.25f;
+		CalculateAlternateSunDirectionAndDistance(dir, dist, a_hour, sunrise, sunset, sunAngle);
+	} else if (dir.Unitize() < FLT_EPSILON) {
+		dir = { 0.0f, 0.0f, 1.0f };
+	}
+
+	// ShadowFader::LockSunElevation and SetLighting, without the heading lock late at dusk (which
+	// depends on when the lock began).
+	if (a_hour >= sunsetMiddle)
+		ShadowFader::SetElevation(dir, DirectX::XMConvertToRadians(settings.MinShadowElevation));
+	ShadowFader::ClampDirection(dir);
+	o_towardSun = dir;
+	return true;
+}
+
 void SkySync::SetSunAngle()
 {
 	switch (static_cast<SunPath>(settings.SunPath)) {

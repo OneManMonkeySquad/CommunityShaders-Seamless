@@ -32,6 +32,8 @@ public:
 
 	/** @brief Creates the parameter constant buffer. Called from the feature's SetupResources. */
 	void SetupResources();
+	/** @brief Compiles the compute shaders not compiled yet. False if the base shader failed. */
+	bool CompileShaders();
 	/** @brief Releases the cached compute shaders so they recompile on next use. */
 	void ClearShaderCache();
 

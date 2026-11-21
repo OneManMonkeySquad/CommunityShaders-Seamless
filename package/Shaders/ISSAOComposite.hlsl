@@ -180,6 +180,17 @@ PS_OUTPUT main(PS_INPUT input)
 	float fogDistanceFactor = (2 * CameraNearFar.x * CameraNearFar.y) / ((CameraNearFar.y + CameraNearFar.x) - (2 * (1.01 * depth - 0.01) - 1) * (CameraNearFar.y - CameraNearFar.x));
 	float fogFactor = min(FogParam.w, pow(saturate(fogDistanceFactor * FogParam.y - FogParam.x), FogParam.z));
 	float3 fogColor = Color::Fog(lerp(FogNearColor.xyz, FogFarColor.xyz, fogFactor));
+	// SeamlessSkyrim: the street merged into an interior, seen through the doorway, is fogged as
+	// outdoors. With the interior's fog (thousands of units deep and dark) the distant mountains
+	// were black. Its pixels are those the doorway mask would take away from the interior.
+	if (SharedData::SeamlessRemoteFogNear.w > 0 && isGeometryDepth) {
+		float4 seamlessPosition = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(input.TexCoord.x, -input.TexCoord.y + 1) - 1, depth, 1));
+		if (SharedData::SeamlessDoorClips(seamlessPosition.xyz / seamlessPosition.w, false)) {
+			const float4 remoteFog = SharedData::SeamlessRemoteFogParam;
+			fogFactor = min(remoteFog.w, pow(saturate(fogDistanceFactor * remoteFog.y - remoteFog.x), remoteFog.z));
+			fogColor = Color::Fog(lerp(SharedData::SeamlessRemoteFogNear.xyz, SharedData::SeamlessRemoteFogFar.xyz, fogFactor));
+		}
+	}
 #		if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
 		fogColor = ImageBasedLighting::GetFogIBLColor(fogColor);

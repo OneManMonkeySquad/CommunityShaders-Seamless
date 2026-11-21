@@ -78,6 +78,12 @@ void GrassBucketStore::RefreshComplexGrass(float threshold, ID3D11DeviceContext*
 void GrassBucketStore::StageRemoval(RE::BSMultiStreamInstanceTriShape* shape)
 {
 	std::scoped_lock lk(pendingMutex);
+	// A capture still waiting for the next grass frame refers to the shape and its texture, both
+	// gone after this: applied, it read the freed texture (crash in DetectComplexGrass). Grass is
+	// captured and destroyed without a grass frame in between when no grass is drawn meanwhile:
+	// SeamlessSkyrim keeps a street loaded while the player is indoors, and the player walks out
+	// without a loading screen.
+	std::erase_if(pendingCaptures, [shape](const PendingCapture& a_capture) { return a_capture.shape == shape; });
 	pendingRemoves.push_back(shape);
 }
 

@@ -640,6 +640,11 @@ void GrassOptimizations::SetupResources()
 	cullParamsCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CullParamsCB>(), "GrassOptimizations::CullParamsCB");
 	hiZ.SetupResources();
 	bucketStore.SetupResources();
+	// SeamlessSkyrim: compiled now, not on first use. First used on the first outdoor frame after
+	// loading indoors; behind a load door that frame is hidden, through a seamless door it was a
+	// 100-300 ms stall mid-walk.
+	GetCullCS();
+	hiZ.CompileShaders();
 
 	if (FAILED(globals::d3d::context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1))) || !ctx1) {
 		logger::error("[GRASS OPTIMIZATIONS] ID3D11DeviceContext1 unavailable — feature disabled");

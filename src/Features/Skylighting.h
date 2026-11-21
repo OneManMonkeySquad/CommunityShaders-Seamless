@@ -69,7 +69,8 @@ public:
 
 		float MinDiffuseVisibility;
 		float MinSpecularVisibility;
-		uint _pad2[2];
+		uint SeamlessSettle;
+		uint _pad2;
 	};
 	static_assert(sizeof(SkylightingCB) % 16 == 0);
 
@@ -102,6 +103,8 @@ public:
 	REX::W32::XMFLOAT4X4 OcclusionTransform;
 	float4 OcclusionDir;
 	uint frameCount = 0;
+	// SeamlessSkyrim: frames left in which the probes are settled at once (SeamlessPortal_SettleSkylighting).
+	std::atomic<int> seamlessSettleFrames = 0;
 
 	/** @brief Clears the accumulation frames array to force a full rebuild of skylighting probes. */
 	void ResetSkylighting();
