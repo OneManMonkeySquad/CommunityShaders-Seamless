@@ -1408,9 +1408,14 @@ float3 SeamlessAmbientLighting(float3 normal, float3 position, bool inWorld, boo
 	const uint room = (Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3;
 	const bool remote = SharedData::SeamlessRemoteDirColor[room].w > 0 &&
 	                    (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessOutdoor));
-	if (remote)
-		return Color::Ambient(max(0, ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normal, room))) * SharedData::SeamlessRemoteDirDirection[room].w));
-	return GetAmbientLighting(normal, position, inWorld, inReflection);
+	if (!remote)
+		return GetAmbientLighting(normal, position, inWorld, inReflection);
+	float3 ambient = Color::Ambient(max(0, ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normal, room))) * SharedData::SeamlessRemoteDirDirection[room].w));
+	// A room merged into the street, seen from it, takes the street's light in through its doorway.
+	// Lit by its own alone, it was warm and even to its threshold against the daylight around the door.
+	if (any(SharedData::SeamlessRoomDaylight[room].rgb > 0))
+		ambient += Color::Ambient(SharedData::SeamlessRoomDaylight[room].rgb) * SharedData::SeamlessDoorwayView(position, normal, room);
+	return ambient;
 }
 
 PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
@@ -3028,7 +3033,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz);
 	if (seamlessRemote)
-		dirLightColor = Color::DirectionalLight(ColorManagement::SRGBToWorking(SharedData::SeamlessRemoteDirColor[seamlessRoom].xyz));
+		dirLightColor = Color::DirectionalLight(SharedData::SeamlessRemoteDirColor[seamlessRoom].xyz);  // in the working space
 
 #	if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
@@ -4026,11 +4031,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 fogColor = input.FogParam.xyz;
 		float fogFactor = input.FogParam.w;
 		// SeamlessSkyrim: the street merged into an interior is fogged as outdoors. The interior's fog,
-		// a few thousand units deep and dark, turned the distant mountains black.
-		if (seamlessRemote && SharedData::SeamlessRemoteFogNear.w > 0) {
+		// a few thousand units deep and dark, turned the distant mountains black. Its colours are
+		// uploaded in the working space.
+		float3 seamlessFogColor;
+		float seamlessFogAmount;
+		if (seamlessRemote && SharedData::SeamlessRoomFog(input.WorldPosition.xyz, seamlessFogColor, seamlessFogAmount)) {
+			fogColor = seamlessFogColor;
+			fogFactor = seamlessFogAmount;
+		} else if (seamlessRemote && SharedData::SeamlessRemoteFogNear.w > 0) {
 			const float4 remoteFog = SharedData::SeamlessRemoteFogParam;
 			fogFactor = min(remoteFog.w, exp2(remoteFog.z * log2(saturate(length(input.WorldPosition.xyz) * remoteFog.y - remoteFog.x))));
-			fogColor = lerp(ColorManagement::SRGBToWorking(SharedData::SeamlessRemoteFogNear.xyz), ColorManagement::SRGBToWorking(SharedData::SeamlessRemoteFogFar.xyz), fogFactor);
+			fogColor = lerp(SharedData::SeamlessRemoteFogNear.xyz, SharedData::SeamlessRemoteFogFar.xyz, fogFactor);
 		}
 #		if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
