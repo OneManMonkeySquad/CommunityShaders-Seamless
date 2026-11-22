@@ -101,6 +101,7 @@ namespace Permutation
 		static const uint SeamlessPlace = (1 << 26);     // SeamlessSkyrim: shape of a place in the world: masked at its doorway, lit as any
 		static const uint SeamlessOutdoor = (1 << 27);   // SeamlessSkyrim: outdoor shape seen from inside a place: lit by SeamlessRemote*
 		static const uint SeamlessRoomShift = 28;        // SeamlessSkyrim: bits 28-29, which merged room a SeamlessRemote shape is in
+		static const uint SeamlessLightView = (1 << 30);  // SeamlessSkyrim: drawn into a shadow map, from a light: never masked
 	}
 
 	namespace ExtraFeatureFlags

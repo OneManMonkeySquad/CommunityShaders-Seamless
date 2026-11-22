@@ -162,6 +162,17 @@ extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const
 
 // The street merged into an interior: the sun's light and shadows on (Interior Sun), as for an
 // interior flagged for them.
+// Room 0's doorway is a city gate whose far gate stands a_depth beyond it in the world (the two
+// worldspaces share coordinates): the world's own shapes are masked through it only that far, and
+// what lies further (distant land, the sky) shows where the portal pass drew nothing. 0: not a gate.
+extern "C" DLLEXPORT void SeamlessPortal_SetGatePassage(float a_depth)
+{
+	if (!globals::state) {
+		return;
+	}
+	globals::state->seamlessGatePassage = a_depth;
+}
+
 extern "C" DLLEXPORT void SeamlessPortal_SetInteriorSun(bool a_on)
 {
 	globals::features::interiorSun.seamlessSun = a_on;
