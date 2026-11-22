@@ -251,7 +251,8 @@ public:
 		SeamlessUnmasked = 1 << 8,  // SeamlessSkyrim: the shape is drawn on both sides of the doorway (the player)
 		SeamlessPlace = 1 << 9,     // SeamlessSkyrim: a shape of a place placed in the world: masked at its doorway, lit as any
 		SeamlessOutdoor = 1 << 10,  // SeamlessSkyrim: an outdoor shape seen from inside a place: lit by the outdoors' light (SeamlessRemote*)
-		SeamlessRoom = 3 << 11      // SeamlessSkyrim: which merged room a SeamlessRemote shape is in (Permutation::ExtraFlags::SeamlessRoomShift)
+		SeamlessRoom = 3 << 11,     // SeamlessSkyrim: which merged room a SeamlessRemote shape is in (Permutation::ExtraFlags::SeamlessRoomShift)
+		SeamlessLightView = 1 << 13  // SeamlessSkyrim: drawn into a shadow map, from a light: never masked at a doorway
 	};
 	static constexpr uint32_t kSeamlessRoomShift = 11;
 
@@ -408,6 +409,10 @@ public:
 		bool        hasFog = false;
 		float       fog[10]{};  // near, far, power, most it covers, near colour, far colour
 	} seamlessRooms[kSeamlessRooms];
+	// Room 0's doorway is a city gate (SeamlessPortal_SetGatePassage): the worldspace behind it is
+	// drawn by the portal pass, and the world's own shapes are masked through it only up to this far
+	// beyond its plane, where its far gate stands in the world; 0: not a gate.
+	float seamlessGatePassage = 0.0f;
 	[[nodiscard]] bool SeamlessAnyRoom() const
 	{
 		return std::ranges::any_of(seamlessRooms, [](const SeamlessDoor& a_room) { return a_room.enabled; });

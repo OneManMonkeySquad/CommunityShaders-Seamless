@@ -39,7 +39,7 @@ namespace SharedData
 		float4 SeamlessDoorPlane[4];   // xyz: unit normal through the door into the merged space, w: 1 in use
 		float4 SeamlessDoorCenter[4];  // xyz: doorway centre in world coordinates, w: half width
 		float4 SeamlessDoorRight[4];   // xyz: unit horizontal axis of the doorway, w: half height
-		float4 SeamlessParams;         // x: 1 while any room is merged in, z: 1 with the camera in room 0, w: 1 with the sun's shadows on for the merged street only
+		float4 SeamlessParams;         // x: 1 while any room is merged in, y: room 0 is a city gate masking the world this far beyond it, z: 1 with the camera in room 0, w: 1 with the sun's shadows on for the merged street only
 		// Lighting of each merged space (an interior hung into an exterior): its directional light
 		// and directional ambient, rotated into world space. w of the colour: 1 when set.
 		float4 SeamlessRemoteDirColor[4];
@@ -105,7 +105,12 @@ namespace SharedData
 			float sidePixel = dot(positionCameraRelative - center, normal);  // > 0: beyond the door, the merged space's side
 			float sideCamera = dot(-center, normal);
 			bool camera = cameraMerged && i == 0;
-			if (camera ? (sideCamera > 0 && sidePixel < -margin) : (sideCamera < 0 && sidePixel > margin)) {
+			// Room 0 as a city gate (SeamlessParams.y): the other worldspace is the portal pass's, and
+			// through the gate the world is its own again beyond where its far gate stands (the two
+			// share coordinates). In between is the world's own side of the gatehouse, which the
+			// other one has in its place: Solitude's showed a wall where the sky was.
+			bool passed = i == 0 && SeamlessParams.y > 0 && sidePixel > SeamlessParams.y;
+			if (!passed && (camera ? (sideCamera > 0 && sidePixel < -margin) : (sideCamera < 0 && sidePixel > margin))) {
 				float along = sideCamera / (sideCamera - sidePixel);
 				float3 hit = positionCameraRelative * along - center;
 				if (along < reachedAt && abs(dot(hit, SeamlessDoorRight[i].xyz)) < SeamlessDoorCenter[i].w && abs(hit.z) < SeamlessDoorRight[i].w) {
