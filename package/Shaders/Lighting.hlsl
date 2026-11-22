@@ -2618,6 +2618,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	float3 directionalAmbientColor = Color::Ambient(max(0, seamlessRemote ? SharedData::SeamlessRemoteAmbientFor(ambientNormal, seamlessRoom) * seamlessLightScale : mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
+	// SeamlessSkyrim: a room merged into the street, seen from it, takes the street's light in through
+	// its doorway. Lit by its own alone, it was warm and even to its threshold against the daylight
+	// around the door.
+	if (seamlessRemote && any(SharedData::SeamlessRoomDaylight[seamlessRoom].rgb > 0)) {
+		directionalAmbientColor += Color::Ambient(SharedData::SeamlessRoomDaylight[seamlessRoom].rgb) * SharedData::SeamlessDoorwayView(input.WorldPosition.xyz, ambientNormal, seamlessRoom);
+	}
 
 #	if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
@@ -2832,7 +2838,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float fogFactor = Color::FogAlpha(input.FogParam.w);
 	// SeamlessSkyrim: the street merged into an interior is fogged as outdoors. The interior's fog,
 	// a few thousand units deep and dark, turned the distant mountains black.
-	if (seamlessRemote && SharedData::SeamlessRemoteFogNear.w > 0) {
+	float3 seamlessFogColor;
+	float seamlessFogAmount;
+	if (seamlessRemote && SharedData::SeamlessRoomFog(input.WorldPosition.xyz, seamlessFogColor, seamlessFogAmount)) {
+		fogColor = Color::Fog(seamlessFogColor);
+		fogFactor = Color::FogAlpha(seamlessFogAmount);
+	} else if (seamlessRemote && SharedData::SeamlessRemoteFogNear.w > 0) {
 		const float4 remoteFog = SharedData::SeamlessRemoteFogParam;
 		const float remoteFogParam = min(remoteFog.w, exp2(remoteFog.z * log2(saturate(length(input.WorldPosition.xyz) * remoteFog.y - remoteFog.x))));
 		fogColor = Color::Fog(lerp(SharedData::SeamlessRemoteFogNear.xyz, SharedData::SeamlessRemoteFogFar.xyz, remoteFogParam));

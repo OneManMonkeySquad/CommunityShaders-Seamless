@@ -1140,6 +1140,9 @@ void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior
 	for (int room = 1; room < kSeamlessRooms; ++room) {
 		data.SeamlessDoorPlane[room].w = 0.0f;
 	}
+	// The pass draws the room as from inside it.
+	std::ranges::fill(data.SeamlessRoomDaylight, float4{});
+	data.SeamlessFrontFogNear.w = 0.0f;
 	if (door.enabled && seamlessGatePassage <= 0.0f) {
 		data.SeamlessDoorPlane[0] = { door.normal.x, door.normal.y, door.normal.z, 1.0f };
 		data.SeamlessDoorCenter[0] = { door.center.x, door.center.y, door.center.z, door.halfWidth };
@@ -1301,14 +1304,20 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 						data.SeamlessRemoteAmbient[room * 3 + row] = { l[6 + row * 4], l[7 + row * 4], l[8 + row * 4], l[9 + row * 4] };
 					}
 				}
+				data.SeamlessRoomDaylight[room] = door.enabled ? float4{ door.daylight[0], door.daylight[1], door.daylight[2], 0.0f } : float4{};
 			}
+			const auto fog = [](const float* f, float4& a_param, float4& a_near, float4& a_far) {
+				const float range = std::max(f[1] - f[0], 1.0f);
+				a_param = { f[0] / range, 1.0f / range, f[2], f[3] };
+				a_near = { f[4], f[5], f[6], 1.0f };
+				a_far = { f[7], f[8], f[9], 0.0f };
+			};
 			const auto& seamlessDoor = seamlessRooms[0];
 			if (seamlessDoor.hasFog) {
-				const float* f = seamlessDoor.fog;
-				const float  range = std::max(f[1] - f[0], 1.0f);
-				data.SeamlessRemoteFogParam = { f[0] / range, 1.0f / range, f[2], f[3] };
-				data.SeamlessRemoteFogNear = { f[4], f[5], f[6], 1.0f };
-				data.SeamlessRemoteFogFar = { f[7], f[8], f[9], 0.0f };
+				fog(seamlessDoor.fog, data.SeamlessRemoteFogParam, data.SeamlessRemoteFogNear, data.SeamlessRemoteFogFar);
+			}
+			if (seamlessHasFrontFog) {
+				fog(seamlessFrontFog, data.SeamlessFrontFogParam, data.SeamlessFrontFogNear, data.SeamlessFrontFogFar);
 			}
 		}
 
