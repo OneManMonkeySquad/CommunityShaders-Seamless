@@ -1018,7 +1018,7 @@ PS_OUTPUT main(PS_INPUT input)
 		if ((Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessOutdoor)) && SharedData::SeamlessRemoteFogNear.w > 0) {
 			const float4 remoteFog = SharedData::SeamlessRemoteFogParam;
 			fogFactor = min(remoteFog.w, exp2(remoteFog.z * log2(saturate(length(input.WorldPosition.xyz) * remoteFog.y - remoteFog.x))));
-			fogColor = lerp(ColorManagement::SRGBToWorking(SharedData::SeamlessRemoteFogNear.xyz), ColorManagement::SRGBToWorking(SharedData::SeamlessRemoteFogFar.xyz), fogFactor);
+			fogColor = lerp(SharedData::SeamlessRemoteFogNear.xyz, SharedData::SeamlessRemoteFogFar.xyz, fogFactor);  // in the working space
 		}
 #		if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {

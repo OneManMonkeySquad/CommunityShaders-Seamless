@@ -47,6 +47,10 @@ struct alignas(16) SharedDataCB
 	float4 SeamlessRemoteFogParam;         // the merged space's fog, as the engine's FogParam
 	float4 SeamlessRemoteFogNear;          // near colour, w: 1 when set
 	float4 SeamlessRemoteFogFar;           // far colour
+	float4 SeamlessRoomDaylight[4];        // by room: the street's light through the doorway (radiance, rgb)
+	float4 SeamlessFrontFogParam;          // the street's fog in front of the merged rooms' doorways, as the engine's FogParam
+	float4 SeamlessFrontFogNear;           // near colour, w: 1 when set
+	float4 SeamlessFrontFogFar;            // far colour
 };
 STATIC_ASSERT_ALIGNAS_16(SharedDataCB);
 
