@@ -69,6 +69,15 @@ namespace SharedData
 		float4 SeamlessRemoteFogParam;
 		float4 SeamlessRemoteFogNear;
 		float4 SeamlessRemoteFogFar;
+		// Rooms merged into the street, seen from it, by room: the street's light coming in through
+		// the doorway, as the opening's radiance (rgb; 0 with the camera close to the doorway, where
+		// the room looks as it does from inside).
+		float4 SeamlessRoomDaylight[4];
+		// The street's fog, for the air between the camera and a merged room's doorway; as
+		// SeamlessRemoteFog*, w of the near colour 1 when set.
+		float4 SeamlessFrontFogParam;
+		float4 SeamlessFrontFogNear;
+		float4 SeamlessFrontFogFar;
 	};
 
 	// Camera-relative position of a pixel of the main view from its SV_Position. The depth
@@ -142,6 +151,82 @@ namespace SharedData
 		if (mergedSpace != seenMerged)
 			return true;
 		return mergedSpace && (reached < 0 ? 0u : uint(reached)) != room;
+	}
+
+	// SeamlessSkyrim: the merged room a line of sight from a camera outside every room passes into
+	// first, and how far along the line to the pixel its doorway is (0..1); -1: none. The rule of
+	// SeamlessDoorClips for that camera.
+	int SeamlessDoorPassed(float3 positionCameraRelative, out float along)
+	{
+		along = 1;
+		int reached = -1;
+		[unroll] for (uint i = 0; i < 4; ++i)
+		{
+			if (SeamlessDoorPlane[i].w <= 0)
+				continue;
+			float3 normal = SeamlessDoorPlane[i].xyz;
+			float3 center = SeamlessDoorCenter[i].xyz - FrameBuffer::CameraPosAdjust.xyz;
+			float sidePixel = dot(positionCameraRelative - center, normal);
+			float sideCamera = dot(-center, normal);
+			if (sideCamera < 0 && sidePixel > 0) {
+				float t = sideCamera / (sideCamera - sidePixel);
+				float3 hit = positionCameraRelative * t - center;
+				if (t < along && abs(dot(hit, SeamlessDoorRight[i].xyz)) < SeamlessDoorCenter[i].w && abs(hit.z) < SeamlessDoorRight[i].w) {
+					reached = int(i);
+					along = t;
+				}
+			}
+		}
+		return reached;
+	}
+
+	float SeamlessFogAmount(float4 param, float distance)
+	{
+		return min(param.w, pow(saturate(distance * param.y - param.x), param.z));
+	}
+
+	// SeamlessSkyrim: a pixel of a merged room seen from the street through its doorway is fogged
+	// by the street's air up to the doorway and by the room's beyond it. Without the street's, a
+	// doorway across the market stood out sharp and bright from the haze on the walls around it.
+	// False for any other pixel. color, amount: the fog's colour and FogParam.w as the engine's,
+	// before Color::Fog and Color::FogAlpha.
+	bool SeamlessRoomFog(float3 positionCameraRelative, out float3 color, out float amount)
+	{
+		color = 0;
+		amount = 0;
+		float along;
+		if (SeamlessFrontFogNear.w <= 0 || SeamlessParams.z > 0.5 || SeamlessDoorPassed(positionCameraRelative, along) < 0)
+			return false;
+		float distance = length(positionCameraRelative);
+		float front = SeamlessFogAmount(SeamlessFrontFogParam, distance * along);
+		float3 frontColor = lerp(SeamlessFrontFogNear.xyz, SeamlessFrontFogFar.xyz, front);
+		float behind = SeamlessRemoteFogNear.w > 0 ? SeamlessFogAmount(SeamlessRemoteFogParam, distance * (1 - along)) : 0;
+		float3 behindColor = lerp(SeamlessRemoteFogNear.xyz, SeamlessRemoteFogFar.xyz, behind);
+		// The room's fog, then the street's over it, as one.
+		amount = 1 - (1 - behind) * (1 - front);
+		color = amount > 0 ? (behindColor * behind * (1 - front) + frontColor * front) / amount : frontColor;
+		return true;
+	}
+
+	// SeamlessSkyrim: how much of a point's view of its surroundings a merged room's doorway takes
+	// up, cosine-weighted (the whole hemisphere is 1): the form factor of a rectangle, exact for a
+	// diffuse surface, without anything in the room standing in the way.
+	float SeamlessDoorwayView(float3 positionCameraRelative, float3 normal, uint room)
+	{
+		float3 center = SeamlessDoorCenter[room].xyz - FrameBuffer::CameraPosAdjust.xyz - positionCameraRelative;
+		float3 right = SeamlessDoorRight[room].xyz * SeamlessDoorCenter[room].w;
+		float3 up = float3(0, 0, SeamlessDoorRight[room].w);
+		float3 corners[4] = { normalize(center - right - up), normalize(center + right - up), normalize(center + right + up), normalize(center - right + up) };
+		float3 sum = 0;
+		[unroll] for (uint i = 0; i < 4; ++i)
+		{
+			float3 edge = cross(corners[i], corners[(i + 1) & 3]);
+			sum += edge * (acos(clamp(dot(corners[i], corners[(i + 1) & 3]), -1, 1)) / max(length(edge), 1e-6));
+		}
+		// Wound either way round depending on the side it is seen from.
+		if (dot(sum, center) < 0)
+			sum = -sum;
+		return saturate(dot(sum, normal) / (2 * 3.14159265));
 	}
 
 	// SeamlessSkyrim portal pass: its camera stands behind the far door, inside that building's
