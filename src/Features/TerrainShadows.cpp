@@ -269,13 +269,20 @@ bool TerrainShadows::IsShadowMapReady()
 	return loaded && settings.EnableTerrainShadow && IsHeightMapReady() && texShadowHeight && !needPrecompute;
 }
 
+bool TerrainShadows::IsHeightMapReady(RE::TESWorldSpace* a_worldspace) const
+{
+	return globals::terrainHeightMap->IsReady(a_worldspace);
+}
+
 TerrainShadows::PerFrame TerrainShadows::GetCommonBufferData()
 {
 	auto heightMap = globals::terrainHeightMap;
-	bool isHeightmapReady = IsHeightMapReady();
+	// SeamlessSkyrim: a portal pass draws the worldspace behind a city gate.
+	const bool portal = globals::state->portalSharedDataActive;
+	bool isHeightmapReady = portal ? IsHeightMapReady(portalWorldspace) : IsHeightMapReady();
 
 	PerFrame data = {
-		.EnableTerrainShadow = IsShadowMapReady(),
+		.EnableTerrainShadow = portal ? loaded && settings.EnableTerrainShadow && isHeightmapReady && texShadowHeight && !needPrecompute : IsShadowMapReady(),
 	};
 
 	if (isHeightmapReady) {
@@ -346,7 +353,7 @@ bool TerrainShadows::UpdateShadow(bool a_refreshImmediately)
 {
 	ZoneScoped;
 
-	if (!IsHeightMapReady())
+	if (!IsHeightMapReady() && !IsHeightMapReady(portalWorldspace))
 		return false;
 
 	// don't forget to change NTHREADS in shader!
@@ -486,7 +493,7 @@ void TerrainShadows::ReflectionsPrepass()
 void TerrainShadows::EarlyPrepass()
 {
 	auto heightMap = globals::terrainHeightMap;
-	heightMap->LoadForCurrentWorldspace();
+	heightMap->LoadForCurrentWorldspace(portalWorldspace);
 	if (heightMap->GetLoadGeneration() != handledHeightMapGeneration) {
 		handledHeightMapGeneration = heightMap->GetLoadGeneration();
 		shadowUpdateIdx = 0;
