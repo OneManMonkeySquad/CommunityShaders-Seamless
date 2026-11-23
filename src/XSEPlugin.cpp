@@ -2,6 +2,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/TerrainShadows.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
@@ -97,6 +98,24 @@ extern "C" DLLEXPORT void SeamlessPortal_SetPortalClip(const float* a_plane)
 {
 	if (globals::state) {
 		globals::state->portalClip = a_plane ? float4{ a_plane[0], a_plane[1], a_plane[2], a_plane[3] } : float4{};
+	}
+}
+
+// SeamlessSkyrim: the outdoor worldspace the portal pass draws (behind a city gate), kept until
+// changed; nullptr = none. Terrain Shadows keeps its heightmap's shadows when the player's
+// worldspace has none, and describes it in the portal pass.
+extern "C" DLLEXPORT void SeamlessPortal_SetPortalWorldspace(RE::TESWorldSpace* a_worldspace)
+{
+	globals::features::terrainShadows.portalWorldspace = a_worldspace;
+}
+
+// SeamlessSkyrim: the sun's shadows for the next portal passes of an outdoor space, rendered with
+// that space's own shadow light into shadow map arrays made like the engine's
+// (kSHADOWMAPS_ESRAM, kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM); a_light nullptr = none.
+extern "C" DLLEXPORT void SeamlessPortal_SetPortalShadows(RE::BSShadowDirectionalLight* a_light, ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps)
+{
+	if (globals::state) {
+		globals::state->portalShadows = { a_light, a_shadowMaps, a_volumetricShadowMaps };
 	}
 }
 
