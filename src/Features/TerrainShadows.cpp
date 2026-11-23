@@ -134,13 +134,17 @@ namespace
 	};
 
 	// Heightmaps are keyed by the worldspace that provides the land data.
-	RE::TESWorldSpace* GetLandWorldspace()
+	RE::TESWorldSpace* LandWorldspace(RE::TESWorldSpace* worldspace)
 	{
-		auto tes = globals::game::tes;
-		auto worldspace = tes ? tes->GetRuntimeData2().worldSpace : nullptr;
 		while (worldspace && worldspace->parentWorld && worldspace->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseLandData))
 			worldspace = worldspace->parentWorld;
 		return worldspace;
+	}
+
+	RE::TESWorldSpace* GetLandWorldspace()
+	{
+		auto tes = globals::game::tes;
+		return LandWorldspace(tes ? tes->GetRuntimeData2().worldSpace : nullptr);
 	}
 }
 
@@ -351,12 +355,20 @@ bool TerrainShadows::IsShadowMapReady()
 	return loaded && settings.EnableTerrainShadow && IsHeightMapReady() && texShadowHeight && !needPrecompute;
 }
 
+bool TerrainShadows::IsHeightMapReady(RE::TESWorldSpace* a_worldspace) const
+{
+	auto* land = LandWorldspace(a_worldspace);
+	return land && texHeightMap && cachedHeightmap && cachedHeightmap->worldspace == land->GetFormEditorID();
+}
+
 TerrainShadows::PerFrame TerrainShadows::GetCommonBufferData()
 {
-	bool isHeightmapReady = IsHeightMapReady();
+	// SeamlessSkyrim: a portal pass draws the worldspace behind a city gate.
+	const bool portal = globals::state->portalSharedDataActive;
+	bool isHeightmapReady = portal ? IsHeightMapReady(portalWorldspace) : IsHeightMapReady();
 
 	PerFrame data = {
-		.EnableTerrainShadow = IsShadowMapReady(),
+		.EnableTerrainShadow = portal ? loaded && settings.EnableTerrainShadow && isHeightmapReady && texShadowHeight && !needPrecompute : IsShadowMapReady(),
 	};
 
 	if (isHeightmapReady) {
@@ -378,6 +390,9 @@ TerrainShadows::PerFrame TerrainShadows::GetCommonBufferData()
 void TerrainShadows::LoadHeightmap()
 {
 	auto worldspace = GetLandWorldspace();
+	// SeamlessSkyrim: in a worldspace without a heightmap (a city), the one seen through its gate.
+	if (worldspace && !heightmaps.contains(worldspace->GetFormEditorID()) && portalWorldspace)
+		worldspace = LandWorldspace(portalWorldspace);
 	if (!worldspace)
 		return;
 
@@ -487,7 +502,7 @@ bool TerrainShadows::UpdateShadow(bool a_refreshImmediately)
 {
 	ZoneScoped;
 
-	if (!IsHeightMapReady())
+	if (!IsHeightMapReady() && !IsHeightMapReady(portalWorldspace))
 		return false;
 
 	// don't forget to change NTHREADS in shader!

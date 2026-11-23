@@ -83,14 +83,37 @@ void VolumetricShadows::CopyShadowLightData()
 
 	auto context = globals::d3d::context;
 
+	if (!globals::state->HasDirectionalShadows()) {
+		SetSharedShadowMapSRV(context, nullptr);
+		return;
+	}
+
+	ID3D11ShaderResourceView* view = nullptr;
+	context->PSGetShaderResources(4, 1, &view);
+	auto& esramDepthStencil = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM];
+	// The engine's own view, alive with its target; not held.
+	worldShadowMaps = view;
+	Build(view, esramDepthStencil.depthSRV);
+	if (view)
+		view->Release();
+}
+
+void VolumetricShadows::RestoreWorld()
+{
+	if (!globals::state->HasDirectionalShadows() || !worldShadowMaps) {
+		SetSharedShadowMapSRV(globals::d3d::context, nullptr);
+		return;
+	}
+	auto& esramDepthStencil = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM];
+	Build(worldShadowMaps, esramDepthStencil.depthSRV);
+}
+
+void VolumetricShadows::Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps)
+{
+	auto context = globals::d3d::context;
+	shadowView = a_shadowMaps;
+
 	{
-		if (!globals::state->HasDirectionalShadows()) {
-			SetSharedShadowMapSRV(context, nullptr);
-			return;
-		}
-
-		context->PSGetShaderResources(4, 1, &shadowView);
-
 		// Downsample shadow texture array to fixed 512x512 (mip1: 256x256)
 		if (shadowView) {
 			constexpr uint32_t SHADOW_COPY_SIZE = 512;
@@ -191,10 +214,7 @@ void VolumetricShadows::CopyShadowLightData()
 					shadowTexture->GetDesc(&srcDesc);
 
 					// Dispatch downsample compute shader
-					auto renderer = globals::game::renderer;
-					auto& esramDepthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM];
-
-					ID3D11ShaderResourceView* csSrvs[2]{ shadowView, esramDepthStencil.depthSRV };
+					ID3D11ShaderResourceView* csSrvs[2]{ shadowView, a_volumetricShadowMaps };
 					context->CSSetShaderResources(0, 2, csSrvs);
 
 					context->CSSetSamplers(0, 1, &linearSampler);
@@ -320,8 +340,6 @@ void VolumetricShadows::CopyShadowLightData()
 		auto* srv = shadowView ? (shadowCopySRV ? shadowCopySRV : shadowView) : nullptr;
 		SetSharedShadowMapSRV(context, srv);
 
-		if (shadowView)
-			shadowView->Release();
 		shadowView = nullptr;
 	}
 }

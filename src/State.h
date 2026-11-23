@@ -578,6 +578,15 @@ public:
 	bool         lastFeatureDataInWorld = false;
 	// SeamlessSkyrim: the far door's plane for the next portal pass (SeamlessPortal_SetPortalClip).
 	float4       portalClip{};
+	// SeamlessSkyrim: the sun's shadows of the space the next portal pass draws, rendered by the
+	// plugin with that space's own shadow light into textures of its own (SeamlessPortal_SetPortalShadows).
+	struct PortalShadows
+	{
+		RE::BSShadowDirectionalLight* light = nullptr;
+		ID3D11ShaderResourceView*     shadowMaps = nullptr;            // as the engine's kSHADOWMAPS_ESRAM
+		ID3D11ShaderResourceView*     volumetricShadowMaps = nullptr;  // as kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM
+	} portalShadows;
+	bool         portalShadowsBound = false;
 	void         BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior);
 	void         EndPortalSharedData();
 

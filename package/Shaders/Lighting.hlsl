@@ -2477,7 +2477,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	// Apply world shadow (terrain shadows, cloud shadows) directly to light color
-	if ((inWorld || inReflection) && !seamlessRemote)
+	// SeamlessSkyrim: also in a portal pass (behind a city gate the other worldspace's terrain,
+	// SeamlessPortal_SetPortalWorldspace): its mountains shade the low sun there as they do outside.
+	if ((inWorld || inReflection || any(SharedData::SeamlessPortalClip.xyz)) && !seamlessRemote)
 		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
 
 	float dirLightAngle = dot(worldNormal.xyz, seamlessDirLightDirection.xyz);
@@ -2495,7 +2497,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float dirVSMDetailedShadow = 1.0;
 
 #	if defined(VOLUMETRIC_SHADOWS)
-	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows()
+	// SeamlessSkyrim: also in a portal pass (its far door's clip is set), which has directional
+	// shadows only when the plugin rendered the other side's own (SeamlessPortal_SetPortalShadows).
+	// Without them the low sun's specular glinted on trees the other side's shadows cover.
+	if ((inWorld || any(SharedData::SeamlessPortalClip.xyz)) && !inReflection && ShadowSampling::HasDirectionalShadows()
 #		if defined(DEFERRED)
 	    && !UseSkylightingShadowVisibility()
 #		endif
