@@ -1,5 +1,6 @@
 #include "Common/Color.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/Permutation.hlsli"
 #include "Common/SharedData.hlsli"
 
 #if !defined(DYNAMIC_CUBEMAPS) && defined(IBL)
@@ -261,6 +262,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	PS_OUTPUT psout;
 
 #	if defined(ENVCUBE)
+	// SeamlessSkyrim: the weather's rain and snow belong to the outdoors. Seen from an interior with
+	// the street merged in they are the street's (room 0) and fall only beyond its doorway; seen from
+	// the street they don't fall in the rooms merged behind their doors.
+	const uint seamlessRoom = (Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3;
+	const bool seamlessMerged = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessRemote;
+	const float3 seamlessPosition = SharedData::SeamlessPixelPosition(input.Position);
+	// Not through a city gate (room 0 as a gate): both sides share the weather. SeamlessSkyrim draws
+	// this same rain into the gate's picture (DrawMainPrecipitation), and where the picture shows
+	// no far side the world's sky shows through, rain included.
+	float seamlessAlong;
+	const bool seamlessThroughGate = SharedData::SeamlessParams.y > 0 && !seamlessMerged && SharedData::SeamlessDoorPassed(seamlessPosition, seamlessAlong) == 0;
+	if (!seamlessThroughGate && SharedData::SeamlessDoorClips(seamlessPosition, seamlessMerged, seamlessRoom))
+		discard;
+
 	float2 precipitationOcclusionUV = (input.PrecipitationOcclusionTexCoord.xy * 0.5 + 0.5) * TextureSize.x;
 	float precipitationOcclusion = -input.PrecipitationOcclusionTexCoord.z + TexPrecipitationOcclusionTexture.Load(float3(precipitationOcclusionUV, 0)).x;
 	float2 underwaterMaskUv = TextureSize.yz * input.Position.xy;
@@ -340,8 +355,19 @@ if (SharedData::enbSettings.EnableRain) {
 	float unusedDetailedShadow;
 	float3 dirLightColor = SharedData::DirLightColor.xyz * ShadowSampling::GetLightingShadow(positionWS.xyz, unusedDetailedShadow);
 	float3 ambientColor = max(0, SharedData::GetAmbient(float3(0, 0, 1)));
+#	if defined(ENVCUBE)
+	// SeamlessSkyrim: rain in the street merged into an interior is lit by the street's light, which
+	// the frame (lit as the interior) doesn't have; the interior's own lights don't reach it.
+	const bool seamlessOutdoorLit = seamlessMerged && SharedData::SeamlessRemoteDirColor[seamlessRoom].w > 0;
+	if (seamlessOutdoorLit) {
+		dirLightColor = SharedData::SeamlessRemoteDirColor[seamlessRoom].xyz;
+		ambientColor = max(0, SharedData::SeamlessRemoteAmbientFor(float3(0, 0, 1), seamlessRoom));
+	}
+#	else
+	const bool seamlessOutdoorLit = false;
+#	endif
 #	if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	if (SharedData::iblSettings.EnableIBL && !seamlessOutdoorLit) {
 		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1));
 	}
 #	endif
@@ -351,7 +377,7 @@ if (SharedData::enbSettings.EnableRain) {
 
 #	if defined(LIGHT_LIMIT_FIX)
 	uint lightCount = 0;
-	{
+	if (!seamlessOutdoorLit) {
 		float3 viewPosition = FrameBuffer::WorldToView(positionWS.xyz);
 		float2 screenUV = FrameBuffer::ViewToUV(viewPosition);
 
