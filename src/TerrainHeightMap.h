@@ -30,14 +30,18 @@ public:
 	 * @brief Loads the current land worldspace's DDS if it differs from the cached map.
 	 * Callers use GetLoadGeneration() to detect reloads. A failed load is retried once
 	 * per entry into its worldspace.
+	 * @param a_fallback SeamlessSkyrim: loaded instead when the current worldspace has no map (a
+	 * city's): the worldspace seen through its gate.
 	 */
-	void LoadForCurrentWorldspace();
+	void LoadForCurrentWorldspace(RE::TESWorldSpace* a_fallback = nullptr);
 
 	/** @brief Cache version, incremented after each successful load. */
 	uint32_t GetLoadGeneration() const { return loadGeneration; }
 
 	/** @brief True when the cached map matches the current land worldspace. */
 	bool IsReady() const;
+	/** @brief True when the cached map is a_worldspace's (or the one whose land it uses). */
+	bool IsReady(RE::TESWorldSpace* a_worldspace) const;
 
 	/** @brief True when a DDS was discovered for this worldspace, whether loaded or not. */
 	bool Contains(const std::string& worldspace) const { return heightmaps.contains(worldspace); }

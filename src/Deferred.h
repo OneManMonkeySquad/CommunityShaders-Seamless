@@ -88,6 +88,8 @@ public:
 	 * once shadow maps have been rendered.
 	 */
 	void CopyShadowLightData();
+	/** @brief Uploads one shadow light's parameters to t98 (SeamlessSkyrim: also a portal pass's own sun). */
+	void UploadShadowLight(RE::BSShadowDirectionalLight* a_light);
 
 	/** @brief Retains the engine's directional shadow array for later medium passes. */
 	void CaptureDirectionalShadowMap();

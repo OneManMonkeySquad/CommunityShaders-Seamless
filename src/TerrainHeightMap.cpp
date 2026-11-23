@@ -104,7 +104,13 @@ bool TerrainHeightMap::IsReady() const
 	return false;
 }
 
-void TerrainHeightMap::LoadForCurrentWorldspace()
+bool TerrainHeightMap::IsReady(RE::TESWorldSpace* a_worldspace) const
+{
+	auto* land = Util::GetLandDataWorldspace(a_worldspace);
+	return land && cachedHeightmap && cachedHeightmap->worldspace == land->GetFormEditorID();
+}
+
+void TerrainHeightMap::LoadForCurrentWorldspace(RE::TESWorldSpace* a_fallback)
 {
 	auto tes = globals::game::tes;
 	if (!tes)
@@ -116,6 +122,9 @@ void TerrainHeightMap::LoadForCurrentWorldspace()
 		lastWorldspace.clear();
 		return;
 	}
+
+	if (a_fallback && !heightmaps.contains(worldspace->GetFormEditorID()))
+		worldspace = Util::GetLandDataWorldspace(a_fallback);
 
 	std::string worldspace_name = worldspace->GetFormEditorID();
 	const bool enteredWorldspace = worldspace_name != lastWorldspace;
