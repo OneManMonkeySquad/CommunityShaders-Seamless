@@ -231,6 +231,18 @@ float3 ShellHit(uint shell, float3 direction, float horizontal)
 	return direction * (RainLayers::ShellRadius(shell) / max(horizontal, RainLayers::MinHorizontal));
 }
 
+// SeamlessSkyrim: whether a point (camera-relative) lies outside the rain's space, as for the engine's rain (Particle.hlsl):
+// with the street merged into an interior rain falls only beyond its doorway, seen from the street not in the rooms merged
+// behind their doors; through a city gate both sides share the weather
+bool SeamlessRainMasked(float3 position)
+{
+	const bool street = SharedData::SeamlessParams().w > 0;
+	float along;
+	if (SharedData::SeamlessParams().y > 0 && !street && SharedData::SeamlessDoorPassed(position, along) == 0)
+		return false;
+	return SharedData::SeamlessDoorClips(position, street, 0);
+}
+
 /**
  * @brief Share of a stretch of ray out in the rain: not under cover or underwater, as for the engine's drops. Tested at
  * RainLayers::CoverSamples points, jittered per pixel so cover edges dither rather than step.
@@ -271,7 +283,7 @@ float OpenShare(float4x4 occlusionTransform, float3 direction, float horizontal,
 			const bool inZenith = all(zenithUV > 0.0 && zenithUV < 1.0) && zenithCoord.z > 0.0 && zenithCoord.z < 1.0;
 			// Open while no occluder lies above the point, as the engine map's test; depth grows downwards
 			const float occlusion = inZenith ? TexZenithDepth.Load(int3(zenithUV * zenithSize, 0)) - zenithCoord.z : 1.0;
-			open += occlusion - underwater >= 0.0 ? 1.0 : 0.0;
+			open += occlusion - underwater >= 0.0 && !SeamlessRainMasked(lerp(nearPoint, farPoint, (sample + jitter) / RainLayers::CoverSamples)) ? 1.0 : 0.0;
 		}
 	}
 	else
@@ -287,7 +299,7 @@ float OpenShare(float4x4 occlusionTransform, float3 direction, float horizontal,
 			const bool inOcclusionMap = all(abs(occlusionCoord.xy) < 1.0);
 			const float2 occlusionUV = (clamp(occlusionCoord.xy, -edge, edge) * 0.5 + 0.5) * TextureSize.x;
 			const float occlusion = inOcclusionMap || clampToMap ? -occlusionCoord.z + TexPrecipitationOcclusionTexture.Load(int3(occlusionUV, 0)).x : 1.0;
-			open += occlusion - underwater >= 0.0 ? 1.0 : 0.0;
+			open += occlusion - underwater >= 0.0 && !SeamlessRainMasked(lerp(nearPoint, farPoint, (sample + jitter) / RainLayers::CoverSamples)) ? 1.0 : 0.0;
 		}
 	}
 	return open / RainLayers::CoverSamples;
