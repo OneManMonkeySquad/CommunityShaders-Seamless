@@ -82,6 +82,14 @@ public:
 
 	/** @brief Checks whether a valid heightmap is loaded for the current worldspace. */
 	bool IsHeightMapReady();
+	/** @brief Whether the loaded heightmap is a_worldspace's (or the one whose land it uses). */
+	bool IsHeightMapReady(RE::TESWorldSpace* a_worldspace) const;
+	/**
+	 * @brief SeamlessSkyrim: the worldspace seen through a city gate (SeamlessPortal_SetPortalWorldspace).
+	 * Its heightmap is loaded and kept up to date when the player's worldspace has none (a city's),
+	 * and the portal pass's feature data describes it.
+	 */
+	RE::TESWorldSpace* portalWorldspace = nullptr;
 
 	/** @brief Scans for heightmap DDS files and creates constant buffers and compute shaders. */
 	virtual void SetupResources() override;

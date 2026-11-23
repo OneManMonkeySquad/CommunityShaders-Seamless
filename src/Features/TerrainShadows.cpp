@@ -337,9 +337,27 @@ bool TerrainShadows::IsHeightMapReady()
 	return false;
 }
 
+namespace
+{
+	// The worldspace whose land a worldspace uses (as LoadHeightmap resolves it).
+	RE::TESWorldSpace* LandWorldspace(RE::TESWorldSpace* a_worldspace)
+	{
+		while (a_worldspace && a_worldspace->parentWorld && a_worldspace->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseLandData))
+			a_worldspace = a_worldspace->parentWorld;
+		return a_worldspace;
+	}
+}
+
+bool TerrainShadows::IsHeightMapReady(RE::TESWorldSpace* a_worldspace) const
+{
+	auto* land = LandWorldspace(a_worldspace);
+	return land && cachedHeightmap && cachedHeightmap->worldspace == land->GetFormEditorID();
+}
+
 TerrainShadows::PerFrame TerrainShadows::GetCommonBufferData()
 {
-	bool isHeightmapReady = IsHeightMapReady();
+	// SeamlessSkyrim: a portal pass draws the worldspace behind a city gate.
+	bool isHeightmapReady = globals::state->portalSharedDataActive ? IsHeightMapReady(portalWorldspace) : IsHeightMapReady();
 
 	PerFrame data = {
 		.EnableTerrainShadow = settings.EnableTerrainShadow && isHeightmapReady,
@@ -367,9 +385,10 @@ void TerrainShadows::LoadHeightmap()
 	if (!tes)
 		return;
 
-	auto worldspace = tes->GetRuntimeData2().worldSpace;
-	while (worldspace && worldspace->parentWorld && worldspace->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseLandData))
-		worldspace = worldspace->parentWorld;
+	auto worldspace = LandWorldspace(tes->GetRuntimeData2().worldSpace);
+	// SeamlessSkyrim: in a worldspace without a heightmap (a city), the one seen through its gate.
+	if (worldspace && !heightmaps.contains(worldspace->GetFormEditorID()) && portalWorldspace)
+		worldspace = LandWorldspace(portalWorldspace);
 
 	if (!worldspace)
 		return;
@@ -480,7 +499,7 @@ bool TerrainShadows::UpdateShadow(bool a_refreshImmediately)
 {
 	ZoneScoped;
 
-	if (!IsHeightMapReady())
+	if (!IsHeightMapReady() && !IsHeightMapReady(portalWorldspace))
 		return false;
 
 	// don't forget to change NTHREADS in shader!

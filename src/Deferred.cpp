@@ -558,6 +558,11 @@ void Deferred::CopyShadowLightData()
 	if (!sunShadowLight)
 		return;
 
+	UploadShadowLight(sunShadowLight);
+}
+
+void Deferred::UploadShadowLight(RE::BSShadowDirectionalLight* sunShadowLight)
+{
 	DirectionalShadowLightData dd{};
 	auto context = globals::d3d::context;
 
