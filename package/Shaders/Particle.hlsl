@@ -4,6 +4,7 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Game.hlsli"
+#include "Common/Permutation.hlsli"
 #include "Common/SharedData.hlsli"
 #if defined(PHYSICAL_SKY) && defined(RAIN)
 #	include "PhysicalSky/Lightning.hlsli"
@@ -396,6 +397,23 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	PS_OUTPUT psout;
 
 #	if defined(ENVCUBE)
+	// SeamlessSkyrim: the weather's rain and snow belong to the outdoors. Seen from an interior with
+	// the street merged in they are the street's (room 0) and fall only beyond its doorway; seen from
+	// the street they don't fall in the rooms merged behind their doors.
+	const uint seamlessRoom = (Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3;
+	const bool seamlessMerged = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessRemote;
+	const float3 seamlessPosition = SharedData::SeamlessPixelPosition(input.Position);
+	// Not through a city gate (room 0 as a gate): both sides share the weather. SeamlessSkyrim draws
+	// this same rain into the gate's picture (DrawMainPrecipitation), and where the picture shows
+	// no far side the world's sky shows through, rain included.
+	float seamlessAlong;
+	const bool seamlessThroughGate = SharedData::SeamlessParams.y > 0 && !seamlessMerged && SharedData::SeamlessDoorPassed(seamlessPosition, seamlessAlong) == 0;
+	if (!seamlessThroughGate && SharedData::SeamlessDoorClips(seamlessPosition, seamlessMerged, seamlessRoom))
+		discard;
+	// Rain in the street merged into an interior is lit by the street's light, which the frame (lit
+	// as the interior) doesn't have; the interior's own lights don't reach it.
+	const bool seamlessOutdoorLit = seamlessMerged && SharedData::SeamlessRemoteDirColor[seamlessRoom].w > 0;
+
 	float2 precipitationOcclusionUV = (input.PrecipitationOcclusionTexCoord.xy * 0.5 + 0.5) * TextureSize.x;
 	float precipitationOcclusion = -input.PrecipitationOcclusionTexCoord.z + TexPrecipitationOcclusionTexture.Load(float3(precipitationOcclusionUV, 0)).x;
 	float2 underwaterMaskUv = TextureSize.yz * input.Position.xy;
@@ -403,6 +421,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (precipitationOcclusion - underwaterMask < 0) {
 		discard;
 	}
+#	else
+	const uint seamlessRoom = 0;
+	const bool seamlessOutdoorLit = false;
 #	endif
 
 #	if defined(REFRACTIVE_RAIN)
@@ -452,7 +473,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 		// The env cubemap only carries faint bounce light, so lights are shaded on the drop directly
 		ParticleSurface drop = { true, normalWS, V, refractDir };
-		float3 directLighting = ShadeLight(drop, GetDirLightColor(posWS.xyz), SharedData::DirLightDirection.xyz, LightDisk::DirectionalSource());
+		// SeamlessSkyrim: the street's light on rain in the street merged into an interior.
+		float3 directLighting = seamlessOutdoorLit ? ShadeLight(drop, SharedData::SeamlessRemoteDirColor[seamlessRoom].xyz, SharedData::SeamlessRemoteDirDirection[seamlessRoom].xyz, LightDisk::DirectionalSource()) :
+		                                             ShadeLight(drop, GetDirLightColor(posWS.xyz), SharedData::DirLightDirection.xyz, LightDisk::DirectionalSource());
 #		if defined(PHYSICAL_SKY) && defined(RAIN)
 		const float3 lightningPosition = posWS.xyz + FrameBuffer::CameraPosAdjust.xyz;
 		[unroll] for (uint emitter = 0u; emitter < 2u; ++emitter)
@@ -461,7 +484,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			directLighting += ShadeLight(drop, ColorManagement::LinearToScene(Lightning::IncidentFrom(emitter, lightningPosition)), lightningDirection);
 		}
 #		endif
-		AddPointLighting(posWS.xyz, drop, directLighting);
+		if (!seamlessOutdoorLit)
+			AddPointLighting(posWS.xyz, drop, directLighting);
 
 		psout.Color.xyz = ColorManagement::LinearToScene(lerp(refractColor, reflectColor, fresnel) + directLighting);
 		psout.Color.w = alpha;
@@ -503,8 +527,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	dirLightColor = ColorManagement::SceneColor::ScaleAndAddLinear(dirLightColor, 1.0, Lightning::Incident(positionWS.xyz + FrameBuffer::CameraPosAdjust.xyz) * (1.0 / 3.14159265));
 #	endif
 	float3 ambientColor = max(0, SharedData::GetAmbient(float3(0, 0, 1)));
+	// SeamlessSkyrim: the street's light (seamlessOutdoorLit), its colours in the working space but
+	// the ambient's, converted here as in Lighting.hlsl.
+	if (seamlessOutdoorLit) {
+		dirLightColor = SharedData::SeamlessRemoteDirColor[seamlessRoom].xyz;
+		ambientColor = ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(float3(0, 0, 1), seamlessRoom)));
+	}
 #	if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	if (SharedData::iblSettings.EnableIBL && !seamlessOutdoorLit) {
 		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1), positionWS.xyz);
 	}
 #	endif
@@ -512,7 +542,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const ParticleSurface unlit = (ParticleSurface)0;
 	propertyColor += dirLightColor;
 	propertyColor += ambientColor;
-	AddPointLighting(positionWS.xyz, unlit, propertyColor);
+	// The interior's own lights don't reach the street merged into it.
+	if (!seamlessOutdoorLit)
+		AddPointLighting(positionWS.xyz, unlit, propertyColor);
 
 	psout.Color.xyz = propertyColor * baseColor.xyz;
 	psout.Color.w = baseColor.w;
