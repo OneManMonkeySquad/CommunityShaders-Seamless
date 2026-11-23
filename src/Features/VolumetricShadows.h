@@ -69,6 +69,11 @@ public:
 
 	/** @brief Copies and downsamples the directional shadow map, then applies Gaussian blur filtering. */
 	void CopyShadowLightData();
+	/** @brief Builds the VSM from the given shadow map arrays and binds it (SeamlessSkyrim: also a portal pass's own). */
+	void Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps);
+	/** @brief SeamlessSkyrim: the world's VSM again after a portal pass built its own into the same textures. */
+	void RestoreWorld();
+	ID3D11ShaderResourceView* worldShadowMaps = nullptr;  // the engine's view read in CopyShadowLightData
 
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
