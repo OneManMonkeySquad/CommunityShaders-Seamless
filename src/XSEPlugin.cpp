@@ -101,6 +101,15 @@ extern "C" DLLEXPORT void SeamlessPortal_SetPortalClip(const float* a_plane)
 	}
 }
 
+// SeamlessSkyrim: the near and far distance of the camera the next portal passes draw with, for
+// turning their depth into distance; a_far 0 = the world camera's.
+extern "C" DLLEXPORT void SeamlessPortal_SetPortalCamera(float a_near, float a_far)
+{
+	if (globals::state) {
+		globals::state->portalDepthRange = { a_near, a_far };
+	}
+}
+
 // SeamlessSkyrim: the outdoor worldspace the portal pass draws (behind a city gate), kept until
 // changed; nullptr = none. Terrain Shadows keeps its heightmap's shadows when the player's
 // worldspace has none, and describes it in the portal pass.
