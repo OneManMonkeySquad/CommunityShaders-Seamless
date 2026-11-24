@@ -587,6 +587,9 @@ public:
 		ID3D11ShaderResourceView*     volumetricShadowMaps = nullptr;  // as kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM
 	} portalShadows;
 	bool         portalShadowsBound = false;
+	// SeamlessSkyrim: the near and far distance of the camera the next portal passes draw with
+	// (SeamlessPortal_SetPortalCamera); far 0: the world camera's.
+	float2       portalDepthRange{};
 	void         BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior);
 	void         EndPortalSharedData();
 
