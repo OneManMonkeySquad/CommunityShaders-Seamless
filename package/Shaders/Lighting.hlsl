@@ -2701,7 +2701,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		material.GlintLogMicrofacetDensity = 1;  // disables glint where there shouldn't be any
 #		endif
 	// Exclusion is via NoSnow (C++ hook, animation-aware); don't also test Skinned, as static props can carry it without real skinning.
-	if (SharedData::snowCoverSettings.EnableSnowCover
+	// SeamlessSkyrim: the snow is the player's space's; a room merged into a snowy street stays dry.
+	if (SharedData::snowCoverSettings.EnableSnowCover && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessRemote)
 #		if !defined(TREE_ANIM)
 		&& !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow)
 #		endif
@@ -3008,7 +3009,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			float contactStrength = 1.0;
 #		if defined(CS_SKIN_SHADING)
 			if (skinEnabled) {
-				contactLightAngle = dot(skinShadowNormal, DirLightDirection.xyz);
+				contactLightAngle = dot(skinShadowNormal, seamlessDirLightDirection.xyz);
 				contactStrength = skinData.shadowParams.w;
 			}
 #		endif
@@ -3061,7 +3062,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
 #	if defined(CS_SKIN_SHADING)
-	[branch] if (skinEnabled && inWorld && !inReflection && skinData.shadowParams.x > 0.0 && dirDetailedShadow > 0.0 && dot(skinShadowNormal, DirLightDirection.xyz) > 0.0)
+	[branch] if (skinEnabled && inWorld && !inReflection && skinData.shadowParams.x > 0.0 && dirDetailedShadow > 0.0 && dot(skinShadowNormal, seamlessDirLightDirection.xyz) > 0.0)
 	{
 		float4 skinShadowParams = skinData.shadowParams;
 		skinShadowParams.x *= 1.0 - smoothstep(512.0, 1024.0, viewPosition.z);
@@ -3071,7 +3072,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const float3x3 skinShadowDecode = tbn;
 #		endif
 		[branch] if (skinShadowParams.x > 0.0)
-			dirDetailedShadow *= Skin::NormalMapShadow(TexNormalSampler, SampNormalSampler, uv, skinShadowDecode, skinShadowFrame, DirLightDirection.xyz, skinWorldPerUV, skinUVFootprint, skinShadowParams);
+			dirDetailedShadow *= Skin::NormalMapShadow(TexNormalSampler, SampNormalSampler, uv, skinShadowDecode, skinShadowFrame, seamlessDirLightDirection.xyz, skinWorldPerUV, skinUVFootprint, skinShadowParams);
 	}
 #	endif
 
