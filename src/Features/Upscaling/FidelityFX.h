@@ -40,6 +40,8 @@ public:
 	static inline std::atomic<bool> isHDRActive = false;
 	static inline std::atomic<float> hdrPeakNits = 1000.0f;
 	static inline std::atomic<bool> needsReset = false;
+	// SeamlessSkyrim: the next frame presented follows a camera cut (SeamlessPortal_CameraCut).
+	static inline std::atomic<bool> seamlessCameraCut = false;
 
 	// Track previous HDR parameters to detect changes that require FG reset
 	bool prevHDRActive = false;

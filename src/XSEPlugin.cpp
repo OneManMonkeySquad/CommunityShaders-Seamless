@@ -259,6 +259,13 @@ extern "C" DLLEXPORT void SeamlessPortal_SettleSkylighting()
 	globals::features::skylighting.seamlessSettleFrames = 16;
 }
 
+// SeamlessSkyrim teleported the camera through a doorway this frame: frame generation starts
+// afresh at its present instead of making a frame between the two places.
+extern "C" DLLEXPORT void SeamlessPortal_CameraCut()
+{
+	FidelityFX::seamlessCameraCut = true;
+}
+
 extern "C" DLLEXPORT void SeamlessPortal_EndPass()
 {
 	if (globals::state && globals::state->portalSharedDataActive) {
