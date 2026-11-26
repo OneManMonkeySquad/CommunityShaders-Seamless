@@ -237,9 +237,12 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	if (globals::features::physicalSky.loaded && globals::features::skySync.loaded) {
 		auto& physicalSky = globals::features::physicalSky;
 		auto& skySync = globals::features::skySync;
-		// SeamlessSkyrim: not for the street's sky indoors, which overrides no light there (Sky Sync is off).
+		// SeamlessSkyrim: not indoors, where Physical Sky may draw the street's sky but overrides no light
+		// (Sky Sync is off), unless forced for interiors. Told by where the player is now: Physical
+		// Sky's state is the previous frame's, and in the frame the player walked out of a building,
+		// with the outdoor sun already set, the street lit at pi times the sun flashed white.
 		physicalSkyEnabled = physicalSky.IsRendering() && physicalSky.settings.overrideDirLight && skySync.loaded && skySync.settings.Enabled &&
-		                     !physicalSky.seamlessStreetActive;
+		                     (!Util::IsInterior() || physicalSky.settings.forceEnableAllInteriorCells);
 	}
 
 	// Legacy light colors represent the response of a white Lambert surface.
