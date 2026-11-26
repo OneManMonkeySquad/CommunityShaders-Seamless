@@ -1368,6 +1368,11 @@ float3 SeamlessAmbientLighting(float3 normal, float3 position, bool inWorld, boo
 		return worldAmbient;
 	}
 	float3 ambient = Color::Ambient(max(0, ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normal, room))) * SharedData::SeamlessRemoteDirDirection[room].w));
+#	if defined(IBL)
+	// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
+	if (SharedData::SeamlessStreetIBL())
+		ambient = ImageBasedLighting::GetStreetDiffuseIBL(ambient, -normal);
+#	endif
 	// A room merged into the street, seen from it, takes the street's light in through its doorway.
 	// Lit by its own alone, it was warm and even to its threshold against the daylight around the door.
 	if (any(SharedData::SeamlessRoomDaylight[room].rgb > 0))
