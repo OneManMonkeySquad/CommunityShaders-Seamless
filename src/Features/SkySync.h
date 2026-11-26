@@ -114,6 +114,13 @@ public:
 	RE::NiPoint3 GetCelestialDirection(const RE::Sky* sky, Caster caster) const;
 
 	/**
+	 * @brief SeamlessSkyrim: the sun, Masser and Secunda as they stand outdoors now (sun, then the moons),
+	 * turned into the interior the street is merged into, for Physical Sky's sky through the doorway.
+	 * False while the sky has no climate (a game loaded indoors).
+	 */
+	bool SeamlessStreetDirections(const RE::NiMatrix3& a_toInterior, RE::NiPoint3 (&o_dirs)[3]) const;
+
+	/**
 	 * @brief Moon selected by the "Moon light source" setting, when it is currently visible.
 	 * While Sky Sync steers the light at night, this is the moon the shadow fader is moving to, so moon rays follow the shadows.
 	 * @return Caster::Masser or Caster::Secunda, or Caster::Zenith when the chosen moon is hidden or faded out.

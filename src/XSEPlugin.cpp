@@ -1,6 +1,7 @@
 #include "Deferred.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
+#include "Features/PhysicalSky.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
@@ -186,6 +187,25 @@ extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const
 	o_towardSun[1] = towardSun.y;
 	o_towardSun[2] = towardSun.z;
 	return true;
+}
+
+// The street merged into the interior the player is in (with SeamlessPortal_SetInteriorSun): its
+// worldspace, and how it is placed in the interior: a_placement is the rotation from the street's
+// coordinates into the interior's (3x3, rows), then z scale and z offset (interior z = street z *
+// scale + offset). Physical Sky draws the sky and the distance seen through the doorway as outdoors.
+// nullptr: none.
+extern "C" DLLEXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_worldspace, const float* a_placement)
+{
+	auto& street = globals::features::physicalSky.seamlessStreet;
+	street.worldspace = a_worldspace;
+	if (a_worldspace) {
+		for (int row = 0; row < 3; ++row) {
+			for (int column = 0; column < 3; ++column)
+				street.toInterior.entry[row][column] = a_placement[row * 3 + column];
+		}
+		street.zScale = a_placement[9];
+		street.zOffset = a_placement[10];
+	}
 }
 
 // The colour a light of the game's must have to light as a_light does (3 floats). The engine's

@@ -237,7 +237,9 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	if (globals::features::physicalSky.loaded && globals::features::skySync.loaded) {
 		auto& physicalSky = globals::features::physicalSky;
 		auto& skySync = globals::features::skySync;
-		physicalSkyEnabled = physicalSky.IsRendering() && physicalSky.settings.overrideDirLight && skySync.loaded && skySync.settings.Enabled;
+		// SeamlessSkyrim: not for the street's sky indoors, which overrides no light there (Sky Sync is off).
+		physicalSkyEnabled = physicalSky.IsRendering() && physicalSky.settings.overrideDirLight && skySync.loaded && skySync.settings.Enabled &&
+		                     !physicalSky.seamlessStreetActive;
 	}
 
 	// Legacy light colors represent the response of a white Lambert surface.

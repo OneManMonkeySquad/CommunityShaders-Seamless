@@ -48,6 +48,17 @@ struct PhysicalSky final : public Feature
 	bool IsActive() const;
 	/** @brief Whether Physical Sky rendered this frame. */
 	bool IsRendering() const { return loaded && cbData.enabled; }
+
+	/** @brief SeamlessSkyrim (SeamlessPortal_SetStreetSky): the street merged into the interior the player is in. */
+	struct SeamlessStreet
+	{
+		RE::TESWorldSpace* worldspace = nullptr;  // nullptr: none
+		RE::NiMatrix3 toInterior;                 // turns the street's directions into the interior's
+		float zScale = 1.0f;                      // interior z = street z * zScale + zOffset
+		float zOffset = 0.0f;
+	} seamlessStreet;
+	/** @brief This frame draws the merged street's sky indoors (set in Reset). */
+	bool seamlessStreetActive = false;
 	/** @brief Whether volumetric clouds are enabled and their screen targets have not failed to allocate. */
 	bool VolumetricCloudsEnabled() const { return settings.enableVolumetricClouds && !volumetricScreenResourcesFailed; }
 
