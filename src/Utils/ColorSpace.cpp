@@ -62,4 +62,15 @@ namespace Util::ColorSpace
 		a_rgb3[1] = g;
 		a_rgb3[2] = b;
 	}
+
+	void AP1GamutToSRGB(float* a_rgb3)
+	{
+		const float r = 1.7050509927f * a_rgb3[0] - 0.6217921205f * a_rgb3[1] - 0.0832588719f * a_rgb3[2];
+		const float g = -0.1302564176f * a_rgb3[0] + 1.1408047365f * a_rgb3[1] - 0.0105483192f * a_rgb3[2];
+		const float b = -0.0240033568f * a_rgb3[0] - 0.1289689760f * a_rgb3[1] + 1.1529723330f * a_rgb3[2];
+
+		a_rgb3[0] = r;
+		a_rgb3[1] = g;
+		a_rgb3[2] = b;
+	}
 }
