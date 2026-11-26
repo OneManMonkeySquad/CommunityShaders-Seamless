@@ -42,4 +42,6 @@ namespace Util::ColorSpace
 	 *  The matrix is equivalent to the one in package/Shaders/Common/ColorSpaces.hlsli
 	 *  (sRGB_2_XYZ_MAT, D65_2_D60_CAT, then XYZ_2_AP1_MAT). */
 	void SRGBGamutToAP1(float* a_rgb3);
+	/** @brief SRGBGamutToAP1 undone (its inverse matrix), in-place. */
+	void AP1GamutToSRGB(float* a_rgb3);
 }
