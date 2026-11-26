@@ -70,9 +70,8 @@ float HistogramAutoExposure::GetPreExposure()
 
 HistogramAutoExposure::ExposureParameters HistogramAutoExposure::GetExposureParameters() const
 {
-	const float interiorBrightening = Util::IsInterior() ? std::max(settings.InteriorBrightening, 0.0f) : 0.0f;
 	ExposureParameters parameters{
-		.LuminanceRange = { exp2(std::min(settings.AdaptationRange.x, settings.AdaptationRange.y) - interiorBrightening - 3.0f), exp2(std::max(settings.AdaptationRange.x, settings.AdaptationRange.y) - 3.0f) },
+		.LuminanceRange = { exp2(std::min(settings.AdaptationRange.x, settings.AdaptationRange.y) - interiorBrighteningEV - 3.0f), exp2(std::max(settings.AdaptationRange.x, settings.AdaptationRange.y) - 3.0f) },
 		.CompensationEV = settings.ExposureCompensation,
 	};
 	if (const auto* cam = owner ? owner->GetActivePhysicalCameraState() : nullptr) {
@@ -424,6 +423,14 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 	if (!AllShadersReady({ &histogramCS, &histogramAvgCS }))
 		return;
 
+	{
+		// Snapped after a pause in drawing (a loading screen, a menu), eased while frames run on.
+		const float target = Util::IsInterior() ? std::max(settings.InteriorBrightening, 0.0f) : 0.0f;
+		const float ease = std::clamp(1.f - std::exp(-RE::BSTimer::GetSingleton()->realTimeDelta * settings.AdaptSpeed), 0.f, 1.f);
+		const bool snap = resetAdaptation || state->frameCount - interiorBrighteningFrame > 1u;
+		interiorBrighteningEV = snap ? target : std::lerp(interiorBrighteningEV, target, ease);
+		interiorBrighteningFrame = state->frameCount;
+	}
 	const auto parameters = GetExposureParameters();
 	const bool menuScene = state->IsMenuSceneOpen();
 	const bool physicalCamera = owner && owner->GetActivePhysicalCameraState();

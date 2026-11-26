@@ -3572,9 +3572,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	// SeamlessSkyrim: Screen Space GI's light stands in for the ambient (ReplaceAmbient), falling back to
+	// the dynamic cubemap of the camera's space where a ray finds nothing on screen. The street merged
+	// into an interior falls back to its own outdoor IBL instead (diffuseGI.cs.hlsl), as outdoors. A
+	// space with nothing to fall back to keeps its own ambient, as without the replacement: a room
+	// merged into the street, or the street without IBL (it was lit as the inn's warm room).
+	// DeferredCompositeCS.hlsl and composite.cs.hlsl tell its pixels apart by their position; its eyes,
+	// drawn forward, don't take the GI's light from ForwardSSGITexture either.
+	const bool seamlessOwnAmbient = seamlessRemote && !SharedData::SeamlessStreetIBL();
+
 	bool forwardSSGIAmbient = false;
 #	if !defined(DEFERRED)
-	[branch] if (IsEyeMaterial() && SharedData::ssgiSettings.ReplaceAmbient != 0 && inWorld && !inReflection)
+	[branch] if (IsEyeMaterial() && SharedData::ssgiSettings.ReplaceAmbient != 0 && inWorld && !inReflection && !seamlessOwnAmbient)
 	{
 		uint forwardSSGIWidth, forwardSSGIHeight;
 		ForwardSSGITexture.GetDimensions(forwardSSGIWidth, forwardSSGIHeight);
@@ -3593,7 +3602,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(DEFERRED)
-	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection)
+	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection && !seamlessOwnAmbient)
 		directionalAmbientColor = 0;
 #	else
 	if (forwardSSGIAmbient)
@@ -4095,7 +4104,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		else
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
 #		endif
-	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection)
+	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection && !seamlessOwnAmbient)
 		masksZ = characterLightFill;
 
 #		if defined(SSS) && defined(SKIN)

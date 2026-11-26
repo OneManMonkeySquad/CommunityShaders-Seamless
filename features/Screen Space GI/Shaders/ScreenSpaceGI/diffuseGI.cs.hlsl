@@ -256,6 +256,29 @@ float3 SampleDiffuseFallbackCubemap(float3 worldPos, float3 worldNormal, float3 
 
 	return envColor;
 }
+
+#	if defined(IBL)
+// SeamlessSkyrim: SampleDiffuseFallbackCubemap for the street merged into an interior, seen through the
+// doorway (SharedData::SeamlessStreetIBL). EnvTexture and ReflectionCubemap are the interior's, and
+// the street was lit as the inn's warm room; its own surroundings and sky are in the IBL of the last
+// time the player was out (ImageBasedLighting::GetOutdoorIBL), and its ambient is its own.
+float3 SampleStreetFallback(float3 worldPos, float3 worldDir)
+{
+	float3 envColor;
+	if (SharedData::iblSettings.DALCMode >= 2) {
+		float envLum = Color::RGBToLuminance(ImageBasedLighting::GetOutdoorIBL(0, float3(0, 0, 0)));
+		float3 dalc = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(worldDir, 0))) * SharedData::SeamlessRemoteDirDirection[0].w);
+		envColor = (Color::RGBToLuminance(ImageBasedLighting::GetOutdoorIBL(0, worldDir)) / max(envLum, 0.001)) * dalc * SharedData::iblSettings.DALCAmount;
+	} else {
+		const float3 streetDALC0 = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(0, 0))));
+		const float3 iblRatio = ImageBasedLighting::GetIBLRatio(streetDALC0, ImageBasedLighting::GetOutdoorIBL(0, float3(0, 0, 0)));
+		envColor = Color::Saturation(ImageBasedLighting::GetOutdoorIBL(0, worldDir), SharedData::iblSettings.EnvIBLSaturation) * iblRatio * SharedData::iblSettings.EnvIBLScale;
+	}
+	float3 skyColor = Color::Saturation(ImageBasedLighting::GetOutdoorIBL(1, worldDir), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+	envColor += skyColor;
+	return ImageBasedLighting::ApplyIBLReflectionFallback(ColorManagement::SceneToLinear(envColor), ColorManagement::SceneToLinear(skyColor), worldPos);
+}
+#	endif
 #endif
 
 void CalculateGI(
@@ -397,6 +420,7 @@ void CalculateGI(
 #	if defined(IBL)
 			[branch] if (SharedData::iblSettings.EnableIBL && SharedData::iblSettings.DALCMode < 2)
 				iblRatio = ImageBasedLighting::GetIBLRatio();
+			const bool seamlessStreet = SharedData::SeamlessStreetIBL() && SharedData::SeamlessDoorClips(worldPos, false);
 #	endif
 			float openWeight;
 			float3 openDirectionWeight;
@@ -410,7 +434,11 @@ void CalculateGI(
 			if (openWeight > 0) {
 				float3 rayDir = normalize(openDirectionWeight / openWeight);
 				float3 worldDir = ViewToWorldVector(rayDir, FrameBuffer::CameraViewInverse);
+#	if defined(IBL)
+				float3 fallbackSample = seamlessStreet ? SampleStreetFallback(worldPos, worldDir) : SampleDiffuseFallbackCubemap(worldPos, worldNormal, worldDir, iblRatio);
+#	else
 				float3 fallbackSample = SampleDiffuseFallbackCubemap(worldPos, worldNormal, worldDir, iblRatio);
+#	endif
 				fallbackRadiance += fallbackSample * openWeight;
 #	ifdef SSGI_SH
 				fallbackDirection += openDirectionWeight * _NRD_LinearToYCoCg(fallbackSample).x;

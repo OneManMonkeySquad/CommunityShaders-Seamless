@@ -1052,6 +1052,9 @@ void ScreenSpaceGI::DrawSSGI()
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetShaderResources(76, 1, &envIBLSrv);
+		// SeamlessSkyrim: the street merged into an interior falls back to its outdoor IBL (diffuseGI.cs.hlsl SampleStreetFallback).
+		ID3D11ShaderResourceView* outdoorIBLSrv = ibl.loaded && ibl.outdoorIBLTexture ? ibl.outdoorIBLTexture->srv.get() : nullptr;
+		context->CSSetShaderResources(IBL::kOutdoorIBLSlot, 1, &outdoorIBLSrv);
 		if (tracedQuarterRes) {
 			const float clearColor[4] = {};
 			context->ClearUnorderedAccessViewFloat(texNRDInput->uav.get(), clearColor);
@@ -1069,6 +1072,7 @@ void ScreenSpaceGI::DrawSSGI()
 
 		envIBLSrv = nullptr;
 		context->CSSetShaderResources(76, 1, &envIBLSrv);
+		context->CSSetShaderResources(IBL::kOutdoorIBLSlot, 1, &envIBLSrv);
 		resetViews();
 	}
 

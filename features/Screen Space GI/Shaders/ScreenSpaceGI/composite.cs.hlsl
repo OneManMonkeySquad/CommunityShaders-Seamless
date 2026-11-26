@@ -69,6 +69,14 @@ float3 SampleSSGIILSkin(uint2 pixCoord)
 	if (abs(depth - FrameBuffer::FarPlaneDepth()) <= 1e-6)
 		return;
 
+	// SeamlessSkyrim: not on a space merged in behind a door that keeps its own ambient (Lighting.hlsl,
+	// seamlessOwnAmbient): where a ray finds nothing on screen the IL takes the dynamic cubemap of the
+	// camera's space, and the street seen from inside the inn was lit by the inn's warm room.
+	float2 uv = float2(dispatchID.xy + 0.5) * SharedData::BufferDim.zw;
+	float4 positionWS = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1));
+	if (!SharedData::SeamlessStreetIBL() && SharedData::SeamlessDoorClips(positionWS.xyz / positionWS.w, false))
+		return;
+
 	float3 linAlbedo = ColorManagement::SceneToLinear(AlbedoTexture[dispatchID.xy] / Color::PBRLightingScale);
 	float3 ssgiIl = IsSkinMask(MasksTexture[dispatchID.xy].xy) ? SampleSSGIILSkin(dispatchID.xy) : SampleSSGIIL(dispatchID.xy);
 	ssgiIl = max(lerp(Color::RGBToLuminance(ssgiIl), ssgiIl, SharedData::ssgiSettings.ILSaturation), 0.0);

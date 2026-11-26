@@ -221,7 +221,10 @@ void SampleSSRTracedSpecular(uint2 pixCoord, out float3 specularRadiance, out fl
 	if (abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6 && SharedData::ssgiSettings.Enabled != 0) {
 		float3 multiBounceSSGIAo = 1.0;
 		ssgiAo = IsSkinMask(MasksTexture[dispatchID.xy].xy) ? SampleSSGIAOSkin(dispatchID.xy) : SampleSSGIAO(dispatchID.xy);
-		if (SharedData::ssgiSettings.ReplaceAmbient == 0)
+		// SeamlessSkyrim: a space merged in behind a door may keep its own ambient (Lighting.hlsl, seamlessOwnAmbient).
+		const bool replaceAmbient = SharedData::ssgiSettings.ReplaceAmbient != 0 &&
+		                            (SharedData::SeamlessStreetIBL() || !SharedData::SeamlessDoorClips(positionWS.xyz, false));
+		if (!replaceAmbient)
 			ssgiAo = pow(max(ssgiAo, EPSILON_DIVISION), SharedData::ssgiSettings.AOPower);
 		float3 linAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
 		float vertexAO = 1.0 - Masks2Texture[dispatchID.xy].x;
@@ -231,7 +234,7 @@ void SampleSSRTracedSpecular(uint2 pixCoord, out float3 specularRadiance, out fl
 #	endif
 		multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 
-		if (SharedData::ssgiSettings.ReplaceAmbient != 0) {
+		if (replaceAmbient) {
 			// IL replaces directional ambient in the deferred main view, so there is no ambient term to reconstruct here.
 			linDiffuseColor *= sqrt(multiBounceSSGIAo);
 #	if defined(CAPSULE_SHADOWS)

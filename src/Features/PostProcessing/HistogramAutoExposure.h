@@ -114,6 +114,11 @@ struct HistogramAutoExposure : public PostProcessFeature
 	bool baselineWasInterior = false;
 	float baselineSnapTime = 0.f;
 	uint baselineLastFrame = 0;
+	/// SeamlessSkyrim: the Interior Brightening in effect (EV), eased towards the setting indoors and 0
+	/// outdoors at the adaptation speed. Switched at once, the exposure range's floor jumped by it in
+	/// the frame a seamless door was walked through, and the street flashed brighter or darker.
+	float interiorBrighteningEV = 0.f;
+	uint interiorBrighteningFrame = 0;
 	bool histogramReadbackRequested = false;
 	int64_t histogramReadbackRequestFrame = -1;
 	int64_t exposureReadbackRequestFrame = -1;
