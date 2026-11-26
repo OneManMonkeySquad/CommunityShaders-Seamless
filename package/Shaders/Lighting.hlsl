@@ -3678,6 +3678,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (seamlessRemote && any(SharedData::SeamlessRoomDaylight[seamlessRoom].rgb > 0)) {
 		directionalAmbientColor += Color::Ambient(SharedData::SeamlessRoomDaylight[seamlessRoom].rgb) * SharedData::SeamlessDoorwayView(input.WorldPosition.xyz, ambientNormal, seamlessRoom);
 	}
+	// And a room merged into an interior lights the player's space through its doorway in turn, so
+	// that two rooms joined by an open door look joined from either side.
+	if (!(Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessOutdoor)) && SharedData::SeamlessDoorPlane[0].w > 0 &&
+		any(SharedData::SeamlessHostDaylight.rgb > 0)) {
+		directionalAmbientColor += Color::Ambient(SharedData::SeamlessHostDaylight.rgb) * SharedData::SeamlessDoorwayView(input.WorldPosition.xyz, ambientNormal, 0);
+	}
 
 #	if defined(IBL)
 	// In the world eyes take the same ambient as the skin around them, or they glow or go dark against it.

@@ -78,6 +78,10 @@ namespace SharedData
 		float4 SeamlessFrontFogParam;
 		float4 SeamlessFrontFogNear;
 		float4 SeamlessFrontFogFar;
+		// Room 0 merged into the interior the player is in: its light coming out through its doorway
+		// into the player's space, as the opening's radiance (rgb). The merged room takes the player's
+		// space's in through SeamlessRoomDaylight[0] the same way.
+		float4 SeamlessHostDaylight;
 	};
 
 	// Camera-relative position of a pixel of the main view from its SV_Position. The depth

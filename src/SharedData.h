@@ -51,6 +51,7 @@ struct alignas(16) SharedDataCB
 	float4 SeamlessFrontFogParam;          // the street's fog in front of the merged rooms' doorways, as the engine's FogParam
 	float4 SeamlessFrontFogNear;           // near colour, w: 1 when set
 	float4 SeamlessFrontFogFar;            // far colour
+	float4 SeamlessHostDaylight;           // room 0 merged into an interior: its light into the player's space through the doorway (radiance, rgb)
 };
 STATIC_ASSERT_ALIGNAS_16(SharedDataCB);
 
