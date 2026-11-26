@@ -240,6 +240,18 @@ extern "C" DLLEXPORT void SeamlessPortal_SetMergedRoomDaylight(int a_room, const
 	}
 }
 
+// A room merged into the interior the player is in (room 0): its light coming out through its
+// doorway into the player's space, the opening's radiance (rgb); nullptr = none.
+extern "C" DLLEXPORT void SeamlessPortal_SetHostDaylight(const float* a_daylight)
+{
+	if (!globals::state) {
+		return;
+	}
+	for (int i = 0; i < 3; ++i) {
+		globals::state->seamlessHostDaylight[i] = a_daylight ? a_daylight[i] : 0.0f;
+	}
+}
+
 // SeamlessSkyrim walked the player out of a doorway: the skylighting probes around the street settle
 // in the next frames at once, as they would behind a loading screen.
 extern "C" DLLEXPORT void SeamlessPortal_SettleSkylighting()
