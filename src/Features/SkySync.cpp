@@ -782,6 +782,23 @@ RE::NiPoint3 SkySync::GetCelestialDirection(const RE::Sky* sky, const Caster cas
 	return dir;
 }
 
+bool SkySync::SeamlessStreetDirections(const RE::NiMatrix3& a_toInterior, RE::NiPoint3 (&o_dirs)[3]) const
+{
+	const auto sky = globals::game::sky;
+	if (!sky->currentClimate)
+		return false;
+	// The calendar's hour: indoors the sky's own may stand still. (The global calendar may not be
+	// cached yet: Util::Climate::GetCalendar.)
+	o_dirs[0] = GetSunDirectionAtHour(sky->currentClimate->timing, Util::Climate::GetCalendar()->GetHour());
+	// The moons' nodes are turned with the sky's root, which Sky Sync turns to the interior's north.
+	const auto skyToLocal = sky->root->world.rotate.Transpose();
+	o_dirs[1] = skyToLocal * Util::Moon::GetDirection(sky->masser);
+	o_dirs[2] = skyToLocal * Util::Moon::GetDirection(sky->secunda);
+	for (auto& dir : o_dirs)
+		dir = a_toInterior * dir;
+	return true;
+}
+
 SkySync::Caster SkySync::GetMoonLightCaster(const RE::Sky* sky) const
 {
 	if (!sky)

@@ -1993,8 +1993,16 @@ void PhysicalSky::Reset()
 	auto* player = RE::PlayerCharacter::GetSingleton();
 	auto* cell = player ? player->GetParentCell() : nullptr;
 	inInterior = cell && cell->IsInteriorCell();
+	// SeamlessSkyrim: the street merged into this interior shows its sky and its distance through the
+	// doorway, as outdoors; the interior's own shapes stay as they are (LinearLighting keeps their
+	// light). Off, the vanilla dome showed there as a flat gradient and the mountains without haze.
+	// Sky Sync stays off indoors (it would turn and recolour the interior's light): the bodies as they
+	// stand outdoors, turned into the interior as the street is. Loaded indoors, the sky may have no
+	// climate yet to tell where the sun stands.
+	RE::NiPoint3 streetDirs[3]{};
+	seamlessStreetActive = inInterior && seamlessStreet.worldspace && skySync.SeamlessStreetDirections(seamlessStreet.toInterior, streetDirs);
 	if (tes) {
-		auto* worldspace = tes->GetRuntimeData2().worldSpace;
+		auto* worldspace = seamlessStreetActive ? seamlessStreet.worldspace : tes->GetRuntimeData2().worldSpace;
 		if (!worldspace && cell)
 			worldspace = cell->GetRuntimeData().worldSpace;
 
@@ -2006,7 +2014,9 @@ void PhysicalSky::Reset()
 				zBottom = worldspaceIt->second.zBottom;
 		}
 	}
-	bool allowForcedInterior = inInterior && settings.forceEnableAllInteriorCells;
+	if (seamlessStreetActive)
+		zBottom = zBottom * seamlessStreet.zScale + seamlessStreet.zOffset;
+	bool allowForcedInterior = inInterior && (settings.forceEnableAllInteriorCells || seamlessStreetActive);
 	allGood &= (worldspaceEnabled || settings.enableAllExteriorCells || allowForcedInterior) && (!inInterior || allowForcedInterior) && !inMainLoadingMenu;
 
 	if (!allGood) {
@@ -2028,6 +2038,11 @@ void PhysicalSky::Reset()
 	auto sunDir = skySync.rawDirections[static_cast<int>(SkySync::Caster::Sun)];
 	auto masserDir = skySync.rawDirections[static_cast<int>(SkySync::Caster::Masser)];
 	auto secundaDir = skySync.rawDirections[static_cast<int>(SkySync::Caster::Secunda)];
+	if (seamlessStreetActive) {
+		sunDir = streetDirs[0];
+		masserDir = streetDirs[1];
+		secundaDir = streetDirs[2];
+	}
 
 	// Wide gamut support: when ACEScg is active, transform color parameters
 	// from sRGB gamut to AP1 gamut so that the LUTs are natively generated in AP1 space.
@@ -2184,6 +2199,14 @@ void PhysicalSky::Reset()
 	cbData.dirLightDiskIndex = static_cast<uint>(blend.discBody);
 	const auto discDir = skySync.GetCelestialDirection(globals::game::sky, blend.discBody);
 	cbData.dirLightDisc = { discDir.x, discDir.y, discDir.z, blend.discWeight };
+	if (seamlessStreetActive) {
+		// The sun by day, Masser by night: Sky Sync's blend between bodies is idle indoors.
+		const size_t body = sunDir.z > 0.0f ? 0 : 1;
+		cbData.diskAngularRadius.w = bodyRadii[body];
+		cbData.dirLightBodyDir = { streetDirs[body].x, streetDirs[body].y, streetDirs[body].z };
+		cbData.dirLightDiskIndex = static_cast<uint>(body);
+		cbData.dirLightDisc = { streetDirs[body].x, streetDirs[body].y, streetDirs[body].z, 1.0f };
+	}
 	const float solarLimit = std::min(horizonDip + localUpRange + cbData.diskAngularRadius.x, RE::NI_PI * 0.5f);
 	cbData.volCloudUseSun = sunDir.z > -std::sin(solarLimit) ? 1u : 0u;
 }
