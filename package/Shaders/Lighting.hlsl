@@ -1358,8 +1358,15 @@ float3 SeamlessAmbientLighting(float3 normal, float3 position, bool inWorld, boo
 	const uint room = (Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3;
 	const bool remote = SharedData::SeamlessRemoteDirColor[room].w > 0 &&
 	                    (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessOutdoor));
-	if (!remote)
-		return GetAmbientLighting(normal, position, inWorld, inReflection);
+	if (!remote) {
+		float3 worldAmbient = GetAmbientLighting(normal, position, inWorld, inReflection);
+		// A room merged into an interior lights the player's space through its doorway, so that two
+		// rooms joined by an open door look joined from either side.
+		if (!(Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessOutdoor)) && SharedData::SeamlessDoorPlane[0].w > 0 &&
+			any(SharedData::SeamlessHostDaylight.rgb > 0))
+			worldAmbient += Color::Ambient(SharedData::SeamlessHostDaylight.rgb) * SharedData::SeamlessDoorwayView(position, normal, 0);
+		return worldAmbient;
+	}
 	float3 ambient = Color::Ambient(max(0, ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normal, room))) * SharedData::SeamlessRemoteDirDirection[room].w));
 	// A room merged into the street, seen from it, takes the street's light in through its doorway.
 	// Lit by its own alone, it was warm and even to its threshold against the daylight around the door.
