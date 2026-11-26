@@ -440,7 +440,6 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		cached->lights.clear();
 		cached->sources.clear();
 		cached->reach.clear();
-		auto& isl = globals::features::inverseSquareLighting;
 		// A merged room is seen only through its doorway (SeamlessDoorClips cuts it there): a light
 		// whose reach doesn't touch that space lights nothing seen, and is left out for the frame.
 		// Understone Keep has ~150 lights; a handful reach what its doorway shows.
@@ -476,20 +475,11 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 			auto* niLight = a_light ? a_light->light.get() : nullptr;
 			if (!niLight)
 				return;
-			auto& runtimeData = niLight->GetLightRuntimeData();
 
 			// Convert before testing the reach: inverse-square lights (most of a Lux interior) keep
-			// 1 in radius.x and get their real radius from the ISL conversion. Testing radius.x
+			// 1 in radius.x and get their real radius from the conversion. Testing radius.x
 			// dropped every one of them and left such interiors lit by their dim ambient alone.
-			LightData light{};
-			light.color = { runtimeData.diffuse.red, runtimeData.diffuse.green, runtimeData.diffuse.blue };
-			light.lightFlags = std::bit_cast<LightFlags>(runtimeData.ambient.red);
-			if (isl.loaded) {
-				isl.ProcessLight(light, a_light, niLight);
-			} else {
-				light.radius = runtimeData.radius.x;
-				light.fade = runtimeData.fade;
-			}
+			LightData light = ProcessLight(a_light, niLight);
 			if (light.lightFlags.any(LightFlags::Disabled))
 				return;
 			for (const auto& plane : seen) {
@@ -497,8 +487,8 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 					return;
 			}
 			light.fade *= a_light->lodDimmer;
-			// Drop the shadow flag so the shader doesn't sample a shadow mask.
-			light.lightFlags.reset(LightFlags::Shadow);
+			// Drop the shadow flags so the shader doesn't sample a shadow mask.
+			light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 			cached->lights.push_back(light);
 			cached->sources.emplace_back(a_light);
 			const auto& at = niLight->world.translate;

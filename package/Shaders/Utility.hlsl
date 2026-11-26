@@ -72,7 +72,6 @@ struct VS_OUTPUT
 	float Depth: TEXCOORD2;
 #	endif
 #endif
-
 };
 
 #ifdef VSHADER
