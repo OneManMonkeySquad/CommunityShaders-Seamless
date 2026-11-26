@@ -624,8 +624,9 @@ void PhysicalSky::Settings::ApplyAerosolOptics()
 bool PhysicalSky::IsActive() const
 {
 	// Needs Linear Lighting, which only Post Processing mode runs. Interiors run only when forced on.
+	// SeamlessSkyrim: also in an interior with the street merged into it (Reset draws its sky).
 	return loaded && settings.enabled && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
-	       (settings.forceEnableAllInteriorCells || !IsCurrentCellInterior());
+	       (settings.forceEnableAllInteriorCells || seamlessStreet.worldspace || !IsCurrentCellInterior());
 }
 
 void PhysicalSky::DrawSettings()
@@ -2058,8 +2059,16 @@ void PhysicalSky::Reset()
 	auto* player = RE::PlayerCharacter::GetSingleton();
 	auto* cell = player ? player->GetParentCell() : nullptr;
 	inInterior = cell && cell->IsInteriorCell();
+	// SeamlessSkyrim: the street merged into this interior shows its sky and its distance through the
+	// doorway, as outdoors; the interior's own shapes stay as they are (LinearLighting keeps their
+	// light). Off, the vanilla dome showed there as a flat gradient and the mountains without haze.
+	// Sky Sync stays off indoors (it would turn and recolour the interior's light): the bodies as they
+	// stand outdoors, turned into the interior as the street is. Loaded indoors, the sky may have no
+	// climate yet to tell where the sun stands.
+	RE::NiPoint3 streetDirs[3]{};
+	seamlessStreetActive = inInterior && seamlessStreet.worldspace && skySync.SeamlessStreetDirections(seamlessStreet.toInterior, streetDirs);
 	if (tes) {
-		auto* worldspace = tes->GetRuntimeData2().worldSpace;
+		auto* worldspace = seamlessStreetActive ? seamlessStreet.worldspace : tes->GetRuntimeData2().worldSpace;
 		if (!worldspace && cell)
 			worldspace = cell->GetRuntimeData().worldSpace;
 
@@ -2071,11 +2080,14 @@ void PhysicalSky::Reset()
 				zBottom = worldspaceIt->second.zBottom;
 		}
 	}
+	if (seamlessStreetActive)
+		zBottom = zBottom * seamlessStreet.zScale + seamlessStreet.zOffset;
 	allGood &= (inInterior || worldspaceEnabled || settings.enableAllExteriorCells) && !menuArtOpen;
-	skySync.interiorCelestialsRequested.store(allGood && inInterior, std::memory_order_relaxed);
+	// The street's bodies are its own (SeamlessStreetDirections), not prepared by Sky Sync.
+	skySync.interiorCelestialsRequested.store(allGood && inInterior && !seamlessStreetActive, std::memory_order_relaxed);
 
 	const auto* sky = globals::game::sky;
-	const auto sunDir = allGood ? skySync.GetComputedDirection(sky, SkySync::Caster::Sun) : RE::NiPoint3{};
+	const auto sunDir = !allGood ? RE::NiPoint3{} : seamlessStreetActive ? streetDirs[0] : skySync.GetComputedDirection(sky, SkySync::Caster::Sun);
 	if (!allGood || sunDir.SqrLength() == 0.0f) {
 		lightning.Update(*this, worldspaceID, false);
 		if (skySync.loaded && skySync.settings.Enabled)
@@ -2092,8 +2104,8 @@ void PhysicalSky::Reset()
 	float2 dynres = Util::ConvertToDynamic(res);
 	dynres = { floor(dynres.x), floor(dynres.y) };
 
-	auto masserDir = skySync.GetComputedDirection(sky, SkySync::Caster::Masser);
-	auto secundaDir = skySync.GetComputedDirection(sky, SkySync::Caster::Secunda);
+	auto masserDir = seamlessStreetActive ? streetDirs[1] : skySync.GetComputedDirection(sky, SkySync::Caster::Masser);
+	auto secundaDir = seamlessStreetActive ? streetDirs[2] : skySync.GetComputedDirection(sky, SkySync::Caster::Secunda);
 
 	// Wide gamut support: when ACEScg is active, transform color parameters
 	// from sRGB gamut to AP1 gamut so that the LUTs are natively generated in AP1 space.
@@ -2181,7 +2193,8 @@ void PhysicalSky::Reset()
 	cbData.lightningColorIntensity.y = lightningColor.y;
 	cbData.lightningColorIntensity.z = lightningColor.z;
 
-	if (settings.overrideDirLight && skySync.active) {
+	// SeamlessSkyrim: the street merged into an interior takes its colours too (SeamlessStreetSunlight).
+	if (settings.overrideDirLight && (skySync.active || seamlessStreetActive)) {
 		const float pbrCompensationMult = linearLighting.IsLinearLightingActive() ? 1.0f : RE::NI_PI;  // Colors should match PBR values when not using linear lighting
 		auto LightConvFn = [pbrCompensationMult](float3 color) {
 			color /= pbrCompensationMult;
@@ -2265,6 +2278,14 @@ void PhysicalSky::Reset()
 	cbData.dirLightDiskIndex = static_cast<uint>(blend.discBody);
 	const auto discDir = skySync.GetCelestialDirection(globals::game::sky, blend.discBody);
 	cbData.dirLightDisc = { discDir.x, discDir.y, discDir.z, blend.discWeight };
+	if (seamlessStreetActive) {
+		// The sun by day, Masser by night: Sky Sync's blend between bodies is idle indoors.
+		const size_t body = sunDir.z > 0.0f ? 0 : 1;
+		cbData.diskAngularRadius.w = bodyRadii[body];
+		cbData.dirLightBodyDir = { streetDirs[body].x, streetDirs[body].y, streetDirs[body].z };
+		cbData.dirLightDiskIndex = static_cast<uint>(body);
+		cbData.dirLightDisc = { streetDirs[body].x, streetDirs[body].y, streetDirs[body].z, 1.0f };
+	}
 	const float solarLimit = std::min(horizonDip + localUpRange + cbData.diskAngularRadius.x, RE::NI_PI * 0.5f);
 	cbData.volCloudUseSun = sunDir.z > -std::sin(solarLimit) ? 1u : 0u;
 }
