@@ -3565,6 +3565,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (!(SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)) {
 			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -ambientNormal, input.WorldPosition.xyz);
 		}
+	} else if (seamlessRemote && SharedData::SeamlessStreetIBL()) {
+		// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 	}
 #	endif
 

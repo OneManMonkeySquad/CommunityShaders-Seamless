@@ -1752,24 +1752,19 @@ void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior
 	// The caller has just loaded the other side's directional ambient (Sky::SetDirectionalAmbientColors).
 	SetAmbientSH(data, globals::game::smState->directionalAmbientTransform);
 	sharedDataCB->Update(data);
-	// Feature settings that depend on interior/exterior (IBL replaces the cell's ambient with the
-	// sky's outdoors and with a static menu IBL in passes that aren't the world's; it is meant to be
-	// off in interiors).
+	// Feature settings that depend on interior/exterior follow the space the pass draws.
 	Util::SetInteriorOverride(a_interior);
 	portalSharedDataActive = true;  // read by the features while building their data
 	{
 		auto [features, size] = GetFeatureBufferData(false);
 		featureDataCB->Update(features, size);
 	}
-	globals::features::ibl.BindForPortal(!a_interior);
 }
 
 void State::EndPortalSharedData()
 {
 	portalSharedDataActive = false;
 	Util::SetInteriorOverride(std::nullopt);
-	// The world's own binding back: bound by the IBL prepass outdoors, none indoors.
-	globals::features::ibl.BindForPortal(!Util::IsInterior());
 	if (std::exchange(portalShadowsBound, false)) {
 		globals::deferred->CopyShadowLightData();
 		globals::features::volumetricShadows.RestoreWorld();
@@ -1934,10 +1929,12 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 				globals::features::linearLighting.SRGBToWorking(&color.x);
 				return color;
 			};
-			// w: the sun's shadows are on for the merged street alone (SeamlessPortal_SetInteriorSun).
+			// w: the sun's shadows are on for the merged street alone (SeamlessPortal_SetInteriorSun);
+			// 2: it also gets its outdoor IBL (IBL::SeamlessStreetIBL).
 			// y: room 0 is a city gate, masking the world up to this far beyond it.
+			const auto& ibl = globals::features::ibl;
 			data.SeamlessParams = { 1.0f, seamlessRooms[0].enabled ? seamlessGatePassage : 0.0f, seamlessRooms[0].enabled && seamlessRooms[0].cameraInside ? 1.0f : 0.0f,
-				globals::features::interiorSun.seamlessSun ? 1.0f : 0.0f };
+				globals::features::interiorSun.seamlessSun ? (ibl.loaded && ibl.SeamlessStreetIBL() ? 2.0f : 1.0f) : 0.0f };
 			for (int room = 0; room < kSeamlessRooms; ++room) {
 				const auto& door = seamlessRooms[room];
 				data.SeamlessDoorPlane[room] = { door.normal.x, door.normal.y, door.normal.z, door.enabled ? 1.0f : 0.0f };
