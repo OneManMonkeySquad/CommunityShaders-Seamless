@@ -1188,8 +1188,10 @@ void State::EndPortalSharedData()
 {
 	portalSharedDataActive = false;
 	Util::SetInteriorOverride(std::nullopt);
-	// The world's own binding back: bound by the IBL prepass outdoors, none indoors.
-	globals::features::ibl.BindForPortal(!Util::IsInterior());
+	// The world's own binding back: bound by the IBL prepass outdoors, indoors only for the merged
+	// street (IBL::SeamlessStreetIBL).
+	auto& ibl = globals::features::ibl;
+	ibl.BindForPortal(!Util::IsInterior() || ibl.SeamlessStreetIBL());
 	if (std::exchange(portalShadowsBound, false)) {
 		globals::deferred->CopyShadowLightData();
 		globals::features::volumetricShadows.RestoreWorld();
@@ -1306,11 +1308,12 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 
 		// SeamlessSkyrim merged doors, in world coordinates (the shader makes them camera-relative).
 		if (SeamlessAnyRoom() && SeamlessMergeDebug() != 2) {
-			// w: the sun's shadows are on for the merged street alone (SeamlessPortal_SetInteriorSun).
+			// w: the sun's shadows are on for the merged street alone (SeamlessPortal_SetInteriorSun);
+			// 2: it also gets the sky's IBL (IBL::SeamlessStreetIBL).
 			// y: room 0 is a city gate, masking the world up to this far beyond it.
+			const auto& ibl = globals::features::ibl;
 			data.SeamlessParams = { 1.0f, seamlessRooms[0].enabled ? seamlessGatePassage : 0.0f, seamlessRooms[0].enabled && seamlessRooms[0].cameraInside ? 1.0f : 0.0f,
-				globals::features::interiorSun.seamlessSun ? 1.0f : 0.0f };
-			for (int room = 0; room < kSeamlessRooms; ++room) {
+				globals::features::interiorSun.seamlessSun ? (ibl.loaded && ibl.SeamlessStreetIBL() ? 2.0f : 1.0f) : 0.0f };			for (int room = 0; room < kSeamlessRooms; ++room) {
 				const auto& door = seamlessRooms[room];
 				data.SeamlessDoorPlane[room] = { door.normal.x, door.normal.y, door.normal.z, door.enabled ? 1.0f : 0.0f };
 				data.SeamlessDoorCenter[room] = { door.center.x, door.center.y, door.center.z, door.halfWidth };

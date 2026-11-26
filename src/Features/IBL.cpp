@@ -9,6 +9,7 @@
 #include "Effects11.h"
 #include "Effects11/SettingManager.h"
 #include "Globals.h"
+#include "InteriorSun.h"
 
 #include "../I18n/I18n.h"
 #include <DDSTextureLoader.h>
@@ -264,12 +265,23 @@ bool IBL::IsDisabledForCurrentScene() const
 	return inLoadingScreen || inWorldMap || inInterior || inPortal;
 }
 
+bool IBL::SeamlessStreetIBL() const
+{
+	// SeamlessSkyrim: the street merged into an interior (Interior Sun on for it) is lit with the sky's
+	// IBL as outdoors, whether or not IBL is off for the interior. Without it the street seen through
+	// the doorway was darker and less blue than outside, and changed at once on walking out.
+	const auto state = globals::state;
+	return state && settings.EnableIBL && computedOutdoors && globals::features::interiorSun.seamlessSun && Util::IsInterior() &&
+	       !(settings.DisableInLoadingScreen && state->IsMainOrLoadingMenuOpen()) && !(settings.DisableInWorldMap && state->isMapMenuOpen) &&
+	       !state->portalSharedDataActive;
+}
+
 void IBL::ReflectionsPrepass()
 {
 	if (loaded) {
 		auto context = globals::d3d::context;
 
-		bool sceneDisabled = IsDisabledForCurrentScene();
+		bool sceneDisabled = IsDisabledForCurrentScene() && !SeamlessStreetIBL();
 
 		// Set PS shader resource
 		{
@@ -286,8 +298,14 @@ void IBL::ReflectionsPrepass()
 
 void IBL::Prepass()
 {
-	if (IsDisabledForCurrentScene())
+	if (IsDisabledForCurrentScene()) {
+		// SeamlessSkyrim: the merged street still reads them. Bound only in ReflectionsPrepass, which
+		// runs when a reflection cubemap is drawn, they were unbound for the main view indoors.
+		if (SeamlessStreetIBL()) {
+			BindForPortal(true);
+		}
 		return;
+	}
 
 	auto context = globals::d3d::context;
 
@@ -323,7 +341,10 @@ void IBL::Prepass()
 	}
 
 	// IBL with sky (use game's native reflections cubemap directly)
-	{
+	// SeamlessSkyrim: outdoors only. The sky term is 0 in interiors, and the street merged into one
+	// is lit with the sky of the last time the player was out (SeamlessStreetIBL).
+	const bool interior = Util::IsInterior();
+	if (!interior) {
 		auto renderer = globals::game::renderer;
 		auto& reflections = renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
 		srvs.at(0) = reflections.SRV;
@@ -353,7 +374,9 @@ void IBL::Prepass()
 		ID3D11ShaderResourceView* views[2]{ envIBLTexture->srv.get(), skyIBLTexture->srv.get() };
 		context->PSSetShaderResources(76, 2, views);
 	}
-	computedOutdoors = true;
+	if (!interior) {
+		computedOutdoors = true;
+	}
 }
 
 void IBL::BindForPortal(bool a_outdoors)

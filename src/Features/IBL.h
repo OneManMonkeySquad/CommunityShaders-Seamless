@@ -94,6 +94,9 @@ public:
 	PerFrame GetCommonBufferData() const;
 	/** @brief Returns true when IBL should be suppressed in the current scene per the DisableIn* toggles (loading screens, world map, interiors). */
 	bool IsDisabledForCurrentScene() const;
+	/** @brief SeamlessSkyrim: the street merged into an interior is lit with the sky's IBL now
+	 *  (SharedData::SeamlessStreetIBL), from the textures of the last time the player was out. */
+	bool SeamlessStreetIBL() const;
 	/** @brief Returns the diffuse IBL spherical harmonics compute shader, compiling it on first use. */
 	ID3D11ComputeShader* GetDiffuseIBLCS();
 };

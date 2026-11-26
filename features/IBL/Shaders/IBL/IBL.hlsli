@@ -52,10 +52,8 @@ namespace ImageBasedLighting
 	// ============================================================================
 
 	/// Compute ratio between DALC and IBL for brightness/color matching.
-	float3 GetIBLRatio()
+	float3 GetIBLRatio(float3 dalc0)
 	{
-		float3 dalc0 = Color::Ambient(SharedData::GetAmbient(0.f));
-
 		sh2 iblSHR = EnvIBLTexture.Load(int3(0, 0, 0));
 		sh2 iblSHG = EnvIBLTexture.Load(int3(1, 0, 0));
 		sh2 iblSHB = EnvIBLTexture.Load(int3(2, 0, 0));
@@ -76,6 +74,11 @@ namespace ImageBasedLighting
 		}
 	}
 
+	float3 GetIBLRatio()
+	{
+		return GetIBLRatio(Color::Ambient(SharedData::GetAmbient(0.f)));
+	}
+
 	// ============================================================================
 	// Mid-level: individual components with user settings applied
 	// ============================================================================
@@ -86,12 +89,17 @@ namespace ImageBasedLighting
 		return Color::Saturation(GetEnvIBL(rayDir), SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * ratio;
 	}
 
+	float3 GetOutdoorSkyIBLColor(float3 rayDir)
+	{
+		return Color::Saturation(GetSkyIBL(rayDir), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+	}
+
 	float3 GetSkyIBLColor(float3 rayDir)
 	{
 		if (SharedData::InInterior) {
 			return 0;
 		}
-		return Color::Saturation(GetSkyIBL(rayDir), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+		return GetOutdoorSkyIBLColor(rayDir);
 	}
 
 	// ============================================================================
@@ -109,6 +117,27 @@ namespace ImageBasedLighting
 			linEnv = GetEnvIBLColor(rayDir);
 			linSky = GetSkyIBLColor(rayDir);
 		}
+#if defined(EFFECTS11)
+		if (SharedData::enbSettings.Enable)
+			linSky *= saturate(-rayDir.z * 0.65 + 0.35);
+#endif
+		return linEnv + linSky;
+	}
+
+	/// SeamlessSkyrim: GetDiffuseIBL for the street merged into an interior, seen from it
+	/// (SharedData::SeamlessStreetIBL): its own ambient in place of the interior's, and the sky of the
+	/// last time the player was out (the textures aren't refilled indoors). Without the sky's light
+	/// the street was darker and less blue than outside, and changed at once on walking out.
+	float3 GetStreetDiffuseIBL(float3 streetDALC, float3 rayDir)
+	{
+		float3 linEnv;
+		if (SharedData::iblSettings.DALCMode >= 2) {
+			linEnv = streetDALC * SharedData::iblSettings.DALCAmount;
+		} else {
+			linEnv = Color::Saturation(GetEnvIBL(rayDir), SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale *
+			         GetIBLRatio(Color::Ambient(max(0, SharedData::SeamlessRemoteAmbientFor(0, 0))));
+		}
+		float3 linSky = GetOutdoorSkyIBLColor(rayDir);
 #if defined(EFFECTS11)
 		if (SharedData::enbSettings.Enable)
 			linSky *= saturate(-rayDir.z * 0.65 + 0.35);
