@@ -1,5 +1,6 @@
 #include "Deferred.h"
 #include "Features/InteriorSun.h"
+#include "Features/LinearLighting.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
@@ -14,6 +15,7 @@
 #include "NativeMenu/NativeMenu.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/ColorSpace.h"
 #include "Utils/EditorIDCache.h"
 
 #define DLLEXPORT __declspec(dllexport)
@@ -186,6 +188,29 @@ extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const
 	o_towardSun[1] = towardSun.y;
 	o_towardSun[2] = towardSun.z;
 	return true;
+}
+
+// The colour a light of the game's must have to light as a_light does (3 floats). The engine's
+// lights carry the game's colours, which Linear Lighting converts and scales as they are drawn,
+// but Sky Sync gives the world's sun one already converted (LinearLighting::SetSunlightColor).
+// Copied onto the portal scene's sun, that one was converted a second time: the city behind
+// Whiterun's gate was blown out to white wherever the sun fell.
+extern "C" DLLEXPORT void SeamlessPortal_GameLightColor(const RE::NiLight* a_light, float* o_rgb)
+{
+	const auto& linearLighting = globals::features::linearLighting;
+	RE::NiColor color = a_light->GetLightRuntimeData().diffuse;
+	if (linearLighting.IsSunlightOverridden(a_light)) {
+		// A light without the override gets the image space's sunlight scale on top.
+		color = color * (1.0f / linearLighting.GetSunlightScale(nullptr));
+		if (linearLighting.IsLinearLightingActive()) {
+			if (linearLighting.IsACEScgActive())
+				Util::ColorSpace::AP1GamutToSRGB(&color.red);
+			Util::ColorSpace::LinearToSRGB(&color.red);
+		}
+	}
+	o_rgb[0] = color.red;
+	o_rgb[1] = color.green;
+	o_rgb[2] = color.blue;
 }
 
 // The street merged into an interior: the sun's light and shadows on (Interior Sun), as for an
