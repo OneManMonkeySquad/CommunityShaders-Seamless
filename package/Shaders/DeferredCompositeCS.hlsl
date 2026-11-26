@@ -154,10 +154,17 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 linAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
 	float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
+	// SeamlessSkyrim: the street merged into an interior, seen through the doorway, takes its
+	// ambient's colour from its own light (and the sky's IBL, as outdoors), not from the interior's.
+	const bool seamlessStreet = SharedData::SeamlessParams.w > 0 && depth < 1 && SharedData::SeamlessDoorClips(positionWS.xyz, false);
+	const float3 seamlessStreetDALC = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normalWS, 0))) * SharedData::SeamlessRemoteDirDirection[0].w);
+
+	float3 directionalAmbientColor = seamlessStreet ? seamlessStreetDALC : Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
 
 #	if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	if (seamlessStreet && SharedData::SeamlessStreetIBL()) {
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(seamlessStreetDALC, -normalWS);
+	} else if (SharedData::iblSettings.EnableIBL && !seamlessStreet) {
 #		if defined(SKYLIGHTING)
 		float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, normalWS, Skylighting::GetFadeOutFactor(positionMS));
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normalWS, skylightingDiffuse, positionWS.xyz);

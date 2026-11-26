@@ -27,6 +27,10 @@ public:
 
 	Texture2D* envIBLTexture = nullptr;
 	Texture2D* skyIBLTexture = nullptr;
+	/** @brief SeamlessSkyrim: the last outdoor IBL, row 0 envIBLTexture's, row 1 skyIBLTexture's, for the
+	 *  street merged into an interior; bound at kOutdoorIBLSlot (IBL.hlsli OutdoorIBLTexture). */
+	Texture2D* outdoorIBLTexture = nullptr;
+	static constexpr UINT kOutdoorIBLSlot = 75;
 	ID3D11ComputeShader* diffuseIBLCS = nullptr;
 
 	virtual void RestoreDefaultSettings() override;
@@ -87,12 +91,8 @@ public:
 	eastl::unique_ptr<Texture2D> staticDiffuseIBLTexture = nullptr;
 	eastl::unique_ptr<Texture2D> staticSpecularIBLTexture = nullptr;
 
-	/** @brief SeamlessSkyrim: the IBL textures were filled outdoors at least once (they keep the last
-	 *  outdoor sky while the player is indoors, where the prepass doesn't run). */
+	/** @brief SeamlessSkyrim: outdoorIBLTexture was filled at least once. */
 	bool computedOutdoors = false;
-	/** @brief SeamlessSkyrim: around a portal pass, binds the IBL textures (the last outdoor sky) for an
-	 *  outdoor view, or unbinds them; also used to restore the world's binding afterwards. */
-	void BindForPortal(bool a_outdoors);
 
 	/** @brief Builds the GPU constant-buffer data, forcing EnableIBL off when IsDisabledForCurrentScene(). */
 	PerFrame GetCommonBufferData() const;
@@ -100,6 +100,9 @@ public:
 	bool IsDisabledForCurrentScene() const;
 	/** @brief Returns true when Effects 11 owns IBL (not handed off to CS) with its own image based lighting enabled, overriding these settings. */
 	bool IsManagedByENB() const;
+	/** @brief SeamlessSkyrim: the street merged into an interior is lit with its outdoor IBL now
+	 *  (SharedData::SeamlessStreetIBL), from outdoorIBLTexture. */
+	bool SeamlessStreetIBL() const;
 	/** @brief Returns the diffuse IBL spherical harmonics compute shader, compiling it on first use. */
 	ID3D11ComputeShader* GetDiffuseIBLCS();
 };
