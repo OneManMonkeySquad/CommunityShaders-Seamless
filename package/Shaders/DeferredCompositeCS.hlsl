@@ -163,8 +163,8 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 
 	// SeamlessSkyrim: the street merged into an interior, seen through the doorway, takes its
 	// ambient's colour from its own light (and the sky's IBL, as outdoors), not from the interior's.
-	const bool seamlessStreet = SharedData::SeamlessParams.w > 0 && depth != FrameBuffer::FarPlaneDepth() && SharedData::SeamlessDoorClips(positionWS.xyz, false);
-	const float3 seamlessStreetDALC = Color::Ambient(max(0, SharedData::SeamlessRemoteAmbientFor(normalWS, 0)) * SharedData::SeamlessRemoteDirDirection[0].w);
+	const bool seamlessStreet = SharedData::SeamlessParams().w > 0 && depth != FrameBuffer::FarPlaneDepth() && SharedData::SeamlessDoorClips(positionWS.xyz, false);
+	const float3 seamlessStreetDALC = Color::Ambient(max(0, SharedData::SeamlessRemoteAmbientFor(normalWS, 0)) * SharedData::SeamlessRemoteDirDirection(0).w);
 
 	float3 vanillaDALC = seamlessStreet ? seamlessStreetDALC : Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
 	float3 directionalAmbientColor = vanillaDALC;

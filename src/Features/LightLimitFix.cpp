@@ -935,13 +935,14 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 	if (!scene || !portalScene || !a_pass->geometry)
 		return false;
 	const bool     portalPass = scene == portalScene;
-	const uint32_t descriptor = globals::state->permutationData.ExtraShaderDescriptor;
+	// The shape's tag as SeamlessPortal_ShapeTag gave it: bit 0 a merged room's, bits 2-3 which.
+	const uint32_t tag = (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::SeamlessTag)) >> State::kSeamlessTagShift;
 	const bool     mergedShape = !portalPass && scene == globals::game::smState->shadowSceneNode[0] &&
-	                         (descriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::SeamlessRemote)) != 0;
+	                         (tag & 1) != 0;
 	if (!portalPass && !mergedShape)
 		return false;
 	scene = portalScene;
-	const int room = mergedShape ? static_cast<int>((descriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::SeamlessRoom)) >> State::kSeamlessRoomShift) : -1;
+	const int room = mergedShape ? static_cast<int>((tag >> 2) & 3) : -1;
 	if (mergedShape && mergedRoomScene) {
 		scene = mergedRoomScene(room);
 		if (!scene)
@@ -989,10 +990,23 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 			float        offset;
 		};
 		eastl::fixed_vector<Plane, 5, false> seen;
-		if (room >= 0 && room < State::kSeamlessRooms) {
-			const auto& door = globals::state->seamlessRooms[room];
-			const auto  eye = eyePositionCached[0];
-			if (door.enabled && !door.cameraInside && (door.center - eye).Dot(door.normal) > 0.0f) {
+		// The room's doorway, from the plugin: centre, normal into the room, horizontal axis, half
+		// width, half height, 1 with the camera in the room; false while nothing is merged there.
+		using RoomDoor_t = bool (*)(int, float*);
+		static const RoomDoor_t mergedRoomDoor = [] {
+			auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+			return module ? reinterpret_cast<RoomDoor_t>(GetProcAddress(module, "SeamlessPortal_MergedRoomDoor")) : nullptr;
+		}();
+		float d[12];
+		if (room >= 0 && mergedRoomDoor && mergedRoomDoor(room, d)) {
+			const struct
+			{
+				RE::NiPoint3 center, normal, right;
+				float        halfWidth, halfHeight;
+				bool         cameraInside;
+			} door{ { d[0], d[1], d[2] }, { d[3], d[4], d[5] }, { d[6], d[7], d[8] }, d[9], d[10], d[11] > 0.5f };
+			const auto eye = eyePositionCached[0];
+			if (!door.cameraInside && (door.center - eye).Dot(door.normal) > 0.0f) {
 				const auto through = [&](const RE::NiPoint3& a_point, RE::NiPoint3 a_normal) {
 					a_normal.Unitize();
 					return Plane{ a_normal, -a_normal.Dot(a_point) };

@@ -534,15 +534,8 @@ PS_OUTPUT main(PS_INPUT input)
 	// those of alpha-tested shapes (pennants, hair), whose shadow map pixel shader has no mask.
 	// Not by the technique (RenderShadowmap, 1 << 14): the engine draws most statics' depth for the
 	// main view with it too, and the walls masked at Solitude's gate kept their depth, which hid the sky.
-	const bool shadowMap = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessLightView;
-	if (!shadowMap && (SharedData::SeamlessParams.x > 0 || any(SharedData::SeamlessPortalClip.xyz))) {
-		if (SharedData::SeamlessPortalClips(SharedData::SeamlessPixelPosition(input.PositionCS)))
-			discard;
-		if (SharedData::SeamlessParams.x > 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessUnmasked) &&
-			SharedData::SeamlessDoorClips(SharedData::SeamlessPixelPosition(input.PositionCS), Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessPlace),
-				(Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3))
-			discard;
-	}
+	if (SharedData::SeamlessMasks(input.PositionCS, 0, true, SEAMLESS_TAG))
+		discard;
 #	endif
 
 #	if defined(ADDITIONAL_ALPHA_MASK)

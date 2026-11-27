@@ -567,19 +567,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// SeamlessSkyrim: the weather's rain and snow belong to the outdoors. Seen from an interior with
 	// the street merged in they are the street's (room 0) and fall only beyond its doorway; seen from
 	// the street they don't fall in the rooms merged behind their doors.
-	const uint seamlessRoom = (Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3;
-	const bool seamlessMerged = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessRemote;
+	const uint seamlessRoom = SeamlessShapeRoom;
+	const bool seamlessMerged = SeamlessShapeRemote;
 	const float3 seamlessPosition = SharedData::SeamlessPixelPosition(input.Position);
 	// Not through a city gate (room 0 as a gate): both sides share the weather. SeamlessSkyrim draws
 	// this same rain into the gate's picture (DrawMainPrecipitation), and where the picture shows
 	// no far side the world's sky shows through, rain included.
 	float seamlessAlong;
-	const bool seamlessThroughGate = SharedData::SeamlessParams.y > 0 && !seamlessMerged && SharedData::SeamlessDoorPassed(seamlessPosition, seamlessAlong) == 0;
+	const bool seamlessThroughGate = SharedData::SeamlessParams().y > 0 && !seamlessMerged && SharedData::SeamlessDoorPassed(seamlessPosition, seamlessAlong) == 0;
 	if (!seamlessThroughGate && SharedData::SeamlessDoorClips(seamlessPosition, seamlessMerged, seamlessRoom))
 		discard;
 	// Rain in the street merged into an interior is lit by the street's light, which the frame (lit
 	// as the interior) doesn't have; the interior's own lights don't reach it.
-	const bool seamlessOutdoorLit = seamlessMerged && SharedData::SeamlessRemoteDirColor[seamlessRoom].w > 0;
+	const bool seamlessOutdoorLit = seamlessMerged && SharedData::SeamlessRemoteDirColor(seamlessRoom).w > 0;
 
 	float2 precipitationOcclusionUV = (input.PrecipitationOcclusionTexCoord.xy * 0.5 + 0.5) * TextureSize.x;
 #		ifdef VR
@@ -664,8 +664,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 dirLightDirection = SharedData::DirLightDirection.xyz;
 		// SeamlessSkyrim: the street's light on rain in the street merged into an interior.
 		if (seamlessOutdoorLit) {
-			dirLightColor = Color::AdjustUtilityColor(Color::GamutTransform(SharedData::SeamlessRemoteDirColor[seamlessRoom].xyz), SharedData::csUtilitySettings.directionalLightColor);
-			dirLightDirection = SharedData::SeamlessRemoteDirDirection[seamlessRoom].xyz;
+			dirLightColor = Color::AdjustUtilityColor(Color::GamutTransform(SharedData::SeamlessRemoteDirColor(seamlessRoom).xyz), SharedData::csUtilitySettings.directionalLightColor);
+			dirLightDirection = SharedData::SeamlessRemoteDirDirection(seamlessRoom).xyz;
 		}
 		float3 directLighting = ShadeLight(drop, dirLightColor, dirShadow, dirLightDirection);
 #		if defined(EFFECTS11)
@@ -714,7 +714,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(float3(0, 0, 1))));
 	// SeamlessSkyrim: the street's light (seamlessOutdoorLit), converted as the world's above.
 	if (seamlessOutdoorLit) {
-		dirLightColor = Color::AdjustUtilityColor(Color::GamutTransform(SharedData::SeamlessRemoteDirColor[seamlessRoom].xyz), SharedData::csUtilitySettings.directionalLightColor);
+		dirLightColor = Color::AdjustUtilityColor(Color::GamutTransform(SharedData::SeamlessRemoteDirColor(seamlessRoom).xyz), SharedData::csUtilitySettings.directionalLightColor);
 		ambientColor = Color::Ambient(max(0, SharedData::SeamlessRemoteAmbientFor(float3(0, 0, 1), seamlessRoom)));
 	}
 #	if defined(IBL)
