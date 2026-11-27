@@ -2599,6 +2599,14 @@ void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior
 		data.DirLightDirection = { -direction.x, -direction.y, -direction.z, 0.0f };
 		data.DirLightDirection.Normalize();
 	}
+	// Depth is turned back into distance with the pass's own near and far (VSM picks its cascade
+	// by it): with the world camera's, a city gate's portal camera, whose near plane stands at the
+	// far gate, gave every pixel a fraction of its distance, and the shadows behind the gate changed
+	// as the player walked up to it.
+	if (portalDepthRange.y > 0.0f) {
+		const float cameraNear = portalDepthRange.x, cameraFar = portalDepthRange.y;
+		data.CameraData = { cameraFar, cameraNear, cameraFar - cameraNear, cameraFar * cameraNear };
+	}
 	data.InInterior = a_interior;
 	data.HideSky = a_interior;
 	data.SeamlessPortalClip = portalClip;
