@@ -2792,7 +2792,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	float waterHeight = waterData.w;
 
 #	if defined(SNOW_COVER)
-	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive);
+	// SeamlessSkyrim: the snow is the player's space's; a room merged into a snowy street stays dry.
+	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SnowInactive | Permutation::ExtraFlags::SeamlessRemote));
 	float snowFactor = 0;
 	[branch] if (snowActive
 #		if !defined(TREE_ANIM)
