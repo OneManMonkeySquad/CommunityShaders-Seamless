@@ -2620,6 +2620,7 @@ void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior
 	}
 	// The pass draws the room as from inside it.
 	std::ranges::fill(data.SeamlessRoomDaylight, float4{});
+	data.SeamlessHostDaylight = {};
 	data.SeamlessFrontFogNear.w = 0.0f;
 	if (door.enabled && seamlessGatePassage <= 0.0f) {
 		data.SeamlessDoorPlane[0] = { door.normal.x, door.normal.y, door.normal.z, 1.0f };
@@ -2869,6 +2870,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 				}
 				data.SeamlessRoomDaylight[room] = door.enabled ? working(door.daylight[0], door.daylight[1], door.daylight[2], 0.0f) : float4{};
 			}
+			data.SeamlessHostDaylight = seamlessRooms[0].enabled ? working(seamlessHostDaylight[0], seamlessHostDaylight[1], seamlessHostDaylight[2], 0.0f) : float4{};
 			const auto fog = [&](const float* f, float4& a_param, float4& a_near, float4& a_far) {
 				const float range = std::max(f[1] - f[0], 1.0f);
 				a_param = { f[0] / range, 1.0f / range, f[2], f[3] };
