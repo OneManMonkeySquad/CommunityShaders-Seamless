@@ -10,6 +10,7 @@ BSLightingShaderMaterialPBRLandscape::BSLightingShaderMaterialPBRLandscape()
 
 BSLightingShaderMaterialPBRLandscape::~BSLightingShaderMaterialPBRLandscape()
 {
+	std::lock_guard lock(AllMutex);
 	All.erase(this);
 }
 
@@ -58,6 +59,7 @@ void BSLightingShaderMaterialPBRLandscape::CopyMembers(RE::BSShaderMaterial* tha
 	pbrThat->terrainTexFade = terrainTexFade;
 	pbrThat->glintParameters = glintParameters;
 
+	std::lock_guard lock(AllMutex);
 	All[this] = All[pbrThat];
 }
 

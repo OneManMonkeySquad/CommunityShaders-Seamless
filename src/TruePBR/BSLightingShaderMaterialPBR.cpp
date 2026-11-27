@@ -18,6 +18,7 @@ static void DiscardMislinkedTextureSet(RE::NiPointer<RE::BSTextureSet>& textureS
 
 BSLightingShaderMaterialPBR::~BSLightingShaderMaterialPBR()
 {
+	std::lock_guard lock(AllMutex);
 	All.erase(this);
 }
 
@@ -64,6 +65,7 @@ void BSLightingShaderMaterialPBR::CopyMembers(RE::BSShaderMaterial* that)
 	featuresTexture0 = pbrThat->featuresTexture0;
 	featuresTexture1 = pbrThat->featuresTexture1;
 
+	std::lock_guard lock(AllMutex);
 	All[this] = All[pbrThat];
 }
 
@@ -208,7 +210,7 @@ void BSLightingShaderMaterialPBR::OnLoadTextureSet(std::uint64_t arg1, RE::BSTex
 			if (bgsTextureSet) {
 				if (auto* textureSetData = globals::features::truePBR.GetPBRTextureSetData(bgsTextureSet)) {
 					ApplyTextureSetData(*textureSetData);
-					All[this].textureSetData = textureSetData;
+					GetExtensions(this).textureSetData = textureSetData;
 				}
 			}
 		}
