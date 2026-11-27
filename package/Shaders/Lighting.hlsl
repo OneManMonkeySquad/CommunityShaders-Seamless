@@ -1355,60 +1355,48 @@ VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 // before it: close, not equal, between the axes.
 float3 SeamlessAmbientLighting(float3 normal, float3 position, bool inWorld, bool inReflection)
 {
-	const uint room = (Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3;
-	const bool remote = SharedData::SeamlessRemoteDirColor[room].w > 0 &&
-	                    (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessOutdoor));
-	if (!remote) {
-		float3 worldAmbient = GetAmbientLighting(normal, position, inWorld, inReflection);
-		// A room merged into an interior lights the player's space through its doorway, so that two
-		// rooms joined by an open door look joined from either side.
-		if (!(Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessOutdoor)) && SharedData::SeamlessDoorPlane[0].w > 0 &&
-			any(SharedData::SeamlessHostDaylight.rgb > 0))
-			worldAmbient += Color::Ambient(SharedData::SeamlessHostDaylight.rgb) * SharedData::SeamlessDoorwayView(position, normal, 0);
-		return worldAmbient;
-	}
-	float3 ambient = Color::Ambient(max(0, ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normal, room))) * SharedData::SeamlessRemoteDirDirection[room].w));
+	const uint room = SeamlessShapeRoom;
+	const bool remote = SharedData::SeamlessRemoteDirColor(room).w > 0 && SeamlessShapeRemote;
+	float3 ambient;
+	if (remote) {
+		ambient = Color::Ambient(max(0, ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normal, room))) * SharedData::SeamlessRemoteDirDirection(room).w));
 #	if defined(IBL)
-	// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
-	if (SharedData::SeamlessStreetIBL())
-		ambient = ImageBasedLighting::GetStreetDiffuseIBL(ambient, -normal);
+		// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
+		if (SharedData::SeamlessStreetIBL())
+			ambient = ImageBasedLighting::GetStreetDiffuseIBL(ambient, -normal);
 #	endif
-	// A room merged into the street, seen from it, takes the street's light in through its doorway.
-	// Lit by its own alone, it was warm and even to its threshold against the daylight around the door.
-	if (any(SharedData::SeamlessRoomDaylight[room].rgb > 0))
-		ambient += Color::Ambient(SharedData::SeamlessRoomDaylight[room].rgb) * SharedData::SeamlessDoorwayView(position, normal, room);
-	return ambient;
+	} else {
+		ambient = GetAmbientLighting(normal, position, inWorld, inReflection);
+	}
+	// The light that comes through a merged doorway from its other side. After IBL, which puts the
+	// sky's in place of the ambient: the room's light falling out onto the street was lost there.
+	const float4 doorwayLight = SharedData::SeamlessDoorwayLight(position, normal, remote, SeamlessShapeRemote, room);
+	return ambient + Color::Ambient(doorwayLight.rgb) * doorwayLight.w;
 }
 
 PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
 
-	// SeamlessSkyrim: which of the merged rooms a merged shape is in.
-	const uint seamlessRoom = (Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3;
-	if (SharedData::SeamlessParams.x > 0 || any(SharedData::SeamlessPortalClip.xyz)) {
-		// In the main view the position comes from SV_Position, exactly as in the depth prepass
-		// (see SharedData::SeamlessPixelPosition); other views (reflections, cubemaps) have no
-		// prepass to agree with and other targets, and use the interpolated position.
-		const bool seamlessMainView = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
-		float3 seamlessPosition = seamlessMainView ? SharedData::SeamlessPixelPosition(input.Position) : input.WorldPosition.xyz;
-		if (SharedData::SeamlessPortalClips(seamlessPosition))
-			discard;
-		if (SharedData::SeamlessParams.x > 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessUnmasked) &&
-			SharedData::SeamlessDoorClips(seamlessPosition, Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessPlace), seamlessRoom))
-			discard;
-	}
+	// SeamlessSkyrim: masked at the merged doorways, in the main view as the depth prepass masks.
+	if (SharedData::SeamlessMasks(input.Position, input.WorldPosition.xyz, (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection), SEAMLESS_TAG))
+		discard;
+	// Which of the merged rooms a merged shape is in.
+	const uint seamlessRoom = SeamlessShapeRoom;
 
 	// SeamlessSkyrim: a shape of the space merged in behind a door is lit by that space's
 	// directional light and ambient, without the world's shadows.
 	// ...and so is an outdoor shape seen from inside a place (SeamlessSkyrim's sectors), by the outdoors'
 	// light: the frame is lit as the place's interior, and the street through its door was dark.
-	const bool seamlessRemote = SharedData::SeamlessRemoteDirColor[seamlessRoom].w > 0 &&
-	                            (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::SeamlessRemote | Permutation::ExtraFlags::SeamlessOutdoor));
-	const float3 seamlessDirLightDirection = seamlessRemote ? SharedData::SeamlessRemoteDirDirection[seamlessRoom].xyz : DirLightDirection;
+	const bool seamlessRemote = SharedData::SeamlessRemoteDirColor(seamlessRoom).w > 0 &&
+	                            SeamlessShapeRemote;
+	const float3 seamlessDirLightDirection = seamlessRemote ? SharedData::SeamlessRemoteDirDirection(seamlessRoom).xyz : DirLightDirection;
+	// Every later use of the shape's light direction takes the merged space's, those of the base's
+	// own features too: no use site to patch, and none to miss when a base adds one.
+#	define DirLightDirection seamlessDirLightDirection
 	// The merged room is drawn with the image space of the space the camera is in; SeamlessSkyrim
 	// scales its lighting so that it doesn't glow when seen from outdoors.
-	const float seamlessLightScale = seamlessRemote ? SharedData::SeamlessRemoteDirDirection[seamlessRoom].w : 1.0;
+	const float seamlessLightScale = seamlessRemote ? SharedData::SeamlessRemoteDirDirection(seamlessRoom).w : 1.0;
 
 	float3 viewPosition = mul(FrameBuffer::CameraView, float4(input.WorldPosition.xyz, 1)).xyz;
 	float3 viewDirection = -normalize(input.WorldPosition.xyz);
@@ -2917,7 +2905,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz);
 	if (seamlessRemote)
-		dirLightColor = Color::DirectionalLight(SharedData::SeamlessRemoteDirColor[seamlessRoom].xyz);  // in the working space
+		dirLightColor = Color::DirectionalLight(SharedData::SeamlessRemoteDirColor(seamlessRoom).xyz);  // in the working space
 
 #	if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
@@ -2940,17 +2928,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Apply world shadow (terrain shadows, cloud shadows) directly to light color
 	// SeamlessSkyrim: also in a portal pass (behind a city gate the other worldspace's terrain,
 	// SeamlessPortal_SetPortalWorldspace): its mountains shade the low sun there as they do outside.
-	if ((inWorld || inReflection || any(SharedData::SeamlessPortalClip.xyz)) && !seamlessRemote)
+	if ((inWorld || inReflection || any(SharedData::SeamlessPortalClip().xyz)) && !seamlessRemote)
 		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, SharedData::GetWorldEyePosition());
 
-	float dirLightAngle = dot(worldNormal.xyz, seamlessDirLightDirection.xyz);
+	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
-	float3 refractedDirLightDirection = seamlessDirLightDirection;
+	float3 refractedDirLightDirection = DirLightDirection;
 #	if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	[branch] if ((PBRFlags & PBR::Flags::InterlayerParallax) != 0)
 	{
-		if (dot(seamlessDirLightDirection, coatWorldNormal) > 0)
-			refractedDirLightDirection = -refract(-seamlessDirLightDirection, coatWorldNormal, eta);
+		if (dot(DirLightDirection, coatWorldNormal) > 0)
+			refractedDirLightDirection = -refract(-DirLightDirection, coatWorldNormal, eta);
 	}
 #	endif
 
@@ -2996,7 +2984,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// SeamlessSkyrim: also in a portal pass (its far door's clip is set), which has directional
 	// shadows only when the plugin rendered the other side's own (SeamlessPortal_SetPortalShadows).
 	// Without them the low sun's specular glinted on trees the other side's shadows cover.
-	if ((inWorld || any(SharedData::SeamlessPortalClip.xyz)) && !inReflection && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0)
+	if ((inWorld || any(SharedData::SeamlessPortalClip().xyz)) && !inReflection && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0)
 		dirSoftShadow = ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, dirVSMDetailedShadow);
 #	endif
 
@@ -3025,7 +3013,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (!SharedData::InInterior) {
 #		if defined(TRUE_PBR)
 		if (thinSurfaceNormals) {
-			float faceLightAngle = dot(thinSurfaceFaceNormal, seamlessDirLightDirection);
+			float faceLightAngle = dot(thinSurfaceFaceNormal, DirLightDirection);
 			float contactShadow = ScreenSpaceShadows::GetThinSurfaceScreenSpaceShadow(input.Position.xyz, screenUV, screenNoise, faceLightAngle);
 			if (isFoliage) {
 				// Keep the contact-shadow cap on transmitted sunlight through foliage.
@@ -3120,9 +3108,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	dirSoftShadow = min(dirSoftShadow * softWindowWeight, hasWindowShadows ? min(shadowMapDetailedShadow * detailedWindowWeight, windowVisibility) : windowVisibility);
 
 	// SeamlessSkyrim: in an interior the sun's shadows are switched on for the street merged into it
-	// (SeamlessParams.w), with the shadow light turned to the outdoor sun. The interior's own shapes
+	// (SeamlessParams().w), with the shadow light turned to the outdoor sun. The interior's own shapes
 	// are lit by its directional light from another direction: unshadowed, as without the street.
-	if (SharedData::SeamlessParams.w > 0 && !seamlessRemote) {
+	if (SharedData::SeamlessParams().w > 0 && !seamlessRemote) {
 		dirSoftShadow = 1.0;
 		dirDetailedShadow = 1.0;
 	}
@@ -3142,8 +3130,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	// A room merged into the world isn't in the world's shadow maps. The street merged into an
-	// interior is, while the sun's shadows are on for it (SeamlessParams.w): those are its own.
-	if (seamlessRemote && SharedData::SeamlessParams.w <= 0) {
+	// interior is, while the sun's shadows are on for it (SeamlessParams().w): those are its own.
+	if (seamlessRemote && SharedData::SeamlessParams().w <= 0) {
 		dirDetailedShadow = 1.0;
 		dirSoftShadow = 1.0;
 	}
@@ -3153,7 +3141,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	DirectLightingOutput dirLightOutput;
 	const bool dirLightVisible = dirDetailedShadow != 0 || dirSoftShadow != 0;
 #	if defined(TRUE_PBR)
-	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedDirLightDirection, seamlessDirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
+	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedDirLightDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
 	dirLightContext.frontTransmissionVisibility = dirFrontContactShadow;
 	float directNdotV = dot(dirLightContext.worldNormal, dirLightContext.viewDir);
 	if (!isThinSurface)
@@ -3162,9 +3150,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	material.Fuzz = PBR::CreateFuzzLayer(material, directFuzzNdotV);
 	PBR::CacheFuzzLTC(material.Fuzz, dirLightContext.worldNormal, dirLightContext.viewDir, directFuzzNdotV);
 	if (thinSurfaceNormals)
-		dirLightContext.backTransmissionVisibility = PBR::GetThinSurfaceBackTransmissionVisibility(thinSurfaceFaceNormal, seamlessDirLightDirection);
+		dirLightContext.backTransmissionVisibility = PBR::GetThinSurfaceBackTransmissionVisibility(thinSurfaceFaceNormal, DirLightDirection);
 #	else
-	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, seamlessDirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
+	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
 #		if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
 		float NdotV = saturate(abs(dot(dirLightContext.worldNormal, dirLightContext.viewDir)) + EPSILON_DOT_CLAMP);
@@ -3175,7 +3163,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 #		if defined(CS_HAIR_SHADING)
 	if (SharedData::hairSpecularSettings.Enabled && dirLightVisible) {
-		float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, seamlessDirLightDirection, screenNoise);
+		float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, DirLightDirection, screenNoise);
 		dirLightContext.hairShadow = hairShadow;
 	}
 #		endif
@@ -3339,7 +3327,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// SeamlessSkyrim: a room merged into the world is lit by its own lights alone (its strict
 	// lights, LightLimitFix::SetupPortalStrictLights); the world's clustered lights (street
 	// lamps, torches) lit it through its walls.
-	const bool seamlessOwnLights = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessRemote) != 0;
+	const bool seamlessOwnLights = SeamlessShapeRemote;
 	if (inWorld && !seamlessOwnLights && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
 		numClusteredLights = LightLimitFix::lightGrid[clusterIndex].lightCount;
 		totalLightCount += numClusteredLights;
@@ -3903,13 +3891,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// uploaded in the working space.
 		float3 seamlessFogColor;
 		float seamlessFogAmount;
-		if (seamlessRemote && SharedData::SeamlessRoomFog(input.WorldPosition.xyz, seamlessFogColor, seamlessFogAmount)) {
+		if (seamlessRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, true, seamlessFogColor, seamlessFogAmount)) {
 			fogColor = seamlessFogColor;
 			fogFactor = seamlessFogAmount;
-		} else if (seamlessRemote && SharedData::SeamlessRemoteFogNear.w > 0) {
-			const float4 remoteFog = SharedData::SeamlessRemoteFogParam;
-			fogFactor = min(remoteFog.w, exp2(remoteFog.z * log2(saturate(length(input.WorldPosition.xyz) * remoteFog.y - remoteFog.x))));
-			fogColor = lerp(SharedData::SeamlessRemoteFogNear.xyz, SharedData::SeamlessRemoteFogFar.xyz, fogFactor);
 		}
 #		if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
