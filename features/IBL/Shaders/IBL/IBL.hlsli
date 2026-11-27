@@ -30,6 +30,8 @@ namespace ImageBasedLighting
 	TextureCube<float4> StaticDiffuseIBLTexture : register(t78);
 	TextureCube<float4> StaticSpecularIBLTexture : register(t79);
 #endif
+	// SeamlessSkyrim: the last outdoor IBL, row 0 EnvIBLTexture's, row 1 SkyIBLTexture's (IBL::outdoorIBLTexture).
+	Texture2D<sh2> OutdoorIBLTexture : register(t75);
 
 	// ============================================================================
 	// Low-level SH sampling (raw, no user settings applied)
@@ -64,32 +66,26 @@ namespace ImageBasedLighting
 	// ============================================================================
 
 	/// Compute ratio between DALC and IBL for brightness/color matching.
-	float3 GetIBLRatio()
+	float3 GetIBLRatio(float3 dalc0, float3 ibl0)
 	{
 		const float dalcAmount = SharedData::iblSettings.DALCAmount;
+		if (SharedData::iblSettings.DALCMode == 1) {
+			float3 ratio = dalc0 / max(ibl0, 0.001);
+			return lerp(1.0, ratio, dalcAmount);
+		} else {
+			float dalcLum = Color::RGBToLuminance(dalc0);
+			float iblLum = Color::RGBToLuminance(ibl0);
+			float ratio = (iblLum > 0.001) ? (dalcLum / iblLum) : 1.0;
+			return lerp(1.0, ratio, dalcAmount);
+		}
+	}
+
+	float3 GetIBLRatio()
+	{
 		float3 matchedRatio = 1.0f.xxx;
-		[branch] if (dalcAmount != 0.0f)
+		[branch] if (SharedData::iblSettings.DALCAmount != 0.0f)
 		{
-			float3 dalc0 = Color::Ambient(SharedData::GetAmbient(0.f));
-
-			sh2 iblSHR = EnvIBLTexture.Load(int3(0, 0, 0));
-			sh2 iblSHG = EnvIBLTexture.Load(int3(1, 0, 0));
-			sh2 iblSHB = EnvIBLTexture.Load(int3(2, 0, 0));
-
-			float colorR = SphericalHarmonics::SHHallucinateZH3Irradiance(iblSHR, float3(0, 0, 0));
-			float colorG = SphericalHarmonics::SHHallucinateZH3Irradiance(iblSHG, float3(0, 0, 0));
-			float colorB = SphericalHarmonics::SHHallucinateZH3Irradiance(iblSHB, float3(0, 0, 0));
-			float3 ibl0 = max(0, float3(colorR, colorG, colorB) / Math::PI);
-
-			if (SharedData::iblSettings.DALCMode == 1) {
-				float3 ratio = dalc0 / max(ibl0, 0.001);
-				matchedRatio = lerp(1.0, ratio, dalcAmount);
-			} else {
-				float dalcLum = Color::RGBToLuminance(dalc0);
-				float iblLum = Color::RGBToLuminance(ibl0);
-				float ratio = (iblLum > 0.001) ? (dalcLum / iblLum) : 1.0;
-				matchedRatio = lerp(1.0, ratio, dalcAmount);
-			}
+			matchedRatio = GetIBLRatio(Color::Ambient(SharedData::GetAmbient(0.f)), max(0, GetEnvIBL(float3(0, 0, 0))));
 		}
 		return matchedRatio;
 	}
@@ -131,6 +127,40 @@ namespace ImageBasedLighting
 		{
 			linEnv = GetEnvIBLColor(rayDir);
 		}
+#if defined(EFFECTS11)
+		if (SharedData::iblSettings.ENBSkyFalloff)
+			linSky *= saturate(-rayDir.z * 0.65 + 0.35);
+#endif
+		return Color::IrradianceToGamma(linEnv + linSky);
+	}
+
+	/// SeamlessSkyrim: GetEnvIBL (row 0) or GetSkyIBL (row 1) of the last time the player was out.
+	float3 GetOutdoorIBL(uint row, float3 rayDir)
+	{
+		float colorR = SphericalHarmonics::SHHallucinateZH3Irradiance(OutdoorIBLTexture.Load(int3(0, row, 0)), rayDir);
+		float colorG = SphericalHarmonics::SHHallucinateZH3Irradiance(OutdoorIBLTexture.Load(int3(1, row, 0)), rayDir);
+		float colorB = SphericalHarmonics::SHHallucinateZH3Irradiance(OutdoorIBLTexture.Load(int3(2, row, 0)), rayDir);
+		return float3(colorR, colorG, colorB) / Math::PI;
+	}
+
+	/// SeamlessSkyrim: GetDiffuseIBL for the street merged into an interior, seen from it
+	/// (SharedData::SeamlessStreetIBL): its own ambient in place of the interior's, and the IBL of the
+	/// last time the player was out (the textures hold the interior's). Without the sky's light the
+	/// street was darker and less blue than outside, and changed at once on walking out.
+	float3 GetStreetDiffuseIBL(float3 streetDALC, float3 rayDir)
+	{
+		float3 linEnv;
+		[branch] if (SharedData::iblSettings.DALCMode >= 2)
+		{
+			linEnv = Color::IrradianceToLinear(streetDALC * SharedData::iblSettings.DALCAmount);
+		}
+		else
+		{
+			const float3 streetDALC0 = Color::Ambient(max(0, SharedData::SeamlessRemoteAmbientFor(0, 0)));
+			linEnv = Color::Saturation(GetOutdoorIBL(0, rayDir), SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale *
+			         GetIBLRatio(streetDALC0, max(0, GetOutdoorIBL(0, float3(0, 0, 0))));
+		}
+		float3 linSky = Color::Saturation(max(0, GetOutdoorIBL(1, rayDir)), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
 #if defined(EFFECTS11)
 		if (SharedData::iblSettings.ENBSkyFalloff)
 			linSky *= saturate(-rayDir.z * 0.65 + 0.35);

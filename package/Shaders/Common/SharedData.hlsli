@@ -59,7 +59,7 @@ namespace SharedData
 		float4 SeamlessDoorPlane[4];   // xyz: unit normal through the door into the merged space, w: 1 in use
 		float4 SeamlessDoorCenter[4];  // xyz: doorway centre in world coordinates, w: half width
 		float4 SeamlessDoorRight[4];   // xyz: unit horizontal axis of the doorway, w: half height
-		float4 SeamlessParams;         // x: 1 while any room is merged in, y: room 0 is a city gate masking the world this far beyond it, z: 1 with the camera in room 0, w: 1 with the sun's shadows on for the merged street only
+		float4 SeamlessParams;         // x: 1 while any room is merged in, y: room 0 is a city gate masking the world this far beyond it, z: 1 with the camera in room 0, w: 1 with the sun's shadows on for the merged street only, 2 when it also takes the sky's IBL (SeamlessStreetIBL)
 		// Lighting of each merged space (an interior hung into an exterior): its directional light
 		// and directional ambient, rotated into world space. w of the colour: 1 when set.
 		float4 SeamlessRemoteDirColor[4];
@@ -101,6 +101,13 @@ namespace SharedData
 	float3 SeamlessRemoteAmbientFor(float3 normal, uint room)
 	{
 		return mul(float3x4(SeamlessRemoteAmbient[room * 3], SeamlessRemoteAmbient[room * 3 + 1], SeamlessRemoteAmbient[room * 3 + 2]), float4(normal, 1.0));
+	}
+
+	// The street merged into an interior is lit with the sky's IBL, as outdoors, though IBL is off
+	// for the interior itself (ImageBasedLighting::GetStreetDiffuseIBL).
+	bool SeamlessStreetIBL()
+	{
+		return SeamlessParams.w > 1.5;
 	}
 
 	// SeamlessSkyrim: spaces drawn in one pass, each merged room moved so that its door lies on the

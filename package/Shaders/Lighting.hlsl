@@ -3842,6 +3842,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 #		endif
 		}
+	} else if (seamlessRemote && SharedData::SeamlessStreetIBL()) {
+		// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 	}
 #	endif
 

@@ -12,6 +12,7 @@
 #	include "Effects11/SettingManager.h"
 #endif
 #include "Globals.h"
+#include "InteriorSun.h"
 
 #include "../I18n/I18n.h"
 #include "GpuPass.h"
@@ -293,6 +294,17 @@ bool IBL::IsDisabledForCurrentScene() const
 	return settings.DisableInInteriors && Util::IsInterior();
 }
 
+bool IBL::SeamlessStreetIBL() const
+{
+	// SeamlessSkyrim: the street merged into an interior (Interior Sun on for it) is lit with the IBL it
+	// has outdoors. With the interior's, the street seen through the doorway was darker and less blue
+	// than outside, and changed at once on walking out.
+	const auto state = globals::state;
+	return state && settings.EnableIBL && computedOutdoors && globals::features::interiorSun.seamlessSun && Util::IsInterior() &&
+	       !(settings.DisableInLoadingScreen && state->IsMainOrLoadingMenuOpen()) && !(settings.DisableInWorldMap && state->isMapMenuOpen) &&
+	       !state->portalSharedDataActive;
+}
+
 void IBL::ReflectionsPrepass()
 {
 	if (loaded) {
@@ -485,10 +497,17 @@ void IBL::RestoreCaptureTargets()
 
 void IBL::Prepass()
 {
+	auto context = globals::d3d::context;
+
+	// SeamlessSkyrim: bound also where IBL is off for the scene (indoors): the street merged into an
+	// interior is lit with the IBL it has outdoors (SeamlessStreetIBL).
+	{
+		ID3D11ShaderResourceView* outdoor = outdoorIBLTexture->srv.get();
+		context->PSSetShaderResources(kOutdoorIBLSlot, 1, &outdoor);
+	}
+
 	if (IsDisabledForCurrentScene())
 		return;
-
-	auto context = globals::d3d::context;
 
 	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
 
@@ -560,22 +579,14 @@ void IBL::Prepass()
 		ID3D11ShaderResourceView* views[2]{ envIBLTexture->srv.get(), skyIBLTexture->srv.get() };
 		context->PSSetShaderResources(76, 2, views);
 	}
-	// Indoors the textures hold the interior's IBL.
-	if (!Util::IsInterior())
-		computedOutdoors = true;
-}
 
-void IBL::BindForPortal(bool a_outdoors)
-{
-	// SeamlessSkyrim: the street seen through a doorway from indoors was lit without the sky's IBL
-	// (the textures weren't bound indoors), so it didn't match the street seen from outside. They
-	// still hold the sky of the last time the player was out, which is what the street looks like.
-	ID3D11ShaderResourceView* views[2]{ nullptr, nullptr };
-	if (a_outdoors && computedOutdoors && envIBLTexture && skyIBLTexture) {
-		views[0] = envIBLTexture->srv.get();
-		views[1] = skyIBLTexture->srv.get();
+	// SeamlessSkyrim: kept for the street merged into an interior, while the interior's shapes take
+	// the interior's from the textures above.
+	if (dynamicIBLValid && !Util::IsInterior()) {
+		context->CopySubresourceRegion(outdoorIBLTexture->resource.get(), 0, 0, 0, 0, envIBLTexture->resource.get(), 0, nullptr);
+		context->CopySubresourceRegion(outdoorIBLTexture->resource.get(), 0, 0, 1, 0, skyIBLTexture->resource.get(), 0, nullptr);
+		computedOutdoors = true;
 	}
-	globals::d3d::context->PSSetShaderResources(76, 2, views);
 }
 
 void IBL::SetupResources()
@@ -642,6 +653,11 @@ void IBL::SetupResources()
 		skyIBLTexture = new Texture2D(texDesc, "IBL::SkyIrradiance");
 		skyIBLTexture->CreateSRV(srvDesc);
 		skyIBLTexture->CreateUAV(uavDesc);
+
+		texDesc.Height = 2;
+		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		outdoorIBLTexture = new Texture2D(texDesc, "IBL::OutdoorIBL");
+		outdoorIBLTexture->CreateSRV(srvDesc);
 	}
 
 	auto device = globals::d3d::device;
