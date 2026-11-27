@@ -185,17 +185,17 @@ PS_OUTPUT main(PS_INPUT input)
 	// were black. Its pixels are those the doorway mask would take away from the interior.
 	// A room merged into the street, seen from it: the street's fog up to its doorway, the room's
 	// beyond (SharedData::SeamlessRoomFog).
-	if ((SharedData::SeamlessRemoteFogNear.w > 0 || SharedData::SeamlessFrontFogNear.w > 0) && isGeometryDepth) {
+	if ((SharedData::SeamlessRemoteFogNear().w > 0 || SharedData::SeamlessFrontFogNear().w > 0) && isGeometryDepth) {
 		float4 seamlessPosition = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(input.TexCoord.x, -input.TexCoord.y + 1) - 1, depth, 1));
 		float3 seamlessFogColor;
 		float seamlessFogAmount;
 		if (SharedData::SeamlessRoomFog(seamlessPosition.xyz / seamlessPosition.w, seamlessFogColor, seamlessFogAmount)) {
 			fogFactor = seamlessFogAmount;
 			fogColor = Color::Fog(seamlessFogColor);
-		} else if (SharedData::SeamlessRemoteFogNear.w > 0 && SharedData::SeamlessDoorClips(seamlessPosition.xyz / seamlessPosition.w, false)) {
-			const float4 remoteFog = SharedData::SeamlessRemoteFogParam;
+		} else if (SharedData::SeamlessRemoteFogNear().w > 0 && SharedData::SeamlessDoorClips(seamlessPosition.xyz / seamlessPosition.w, false)) {
+			const float4 remoteFog = SharedData::SeamlessRemoteFogParam();
 			fogFactor = min(remoteFog.w, pow(saturate(fogDistanceFactor * remoteFog.y - remoteFog.x), remoteFog.z));
-			fogColor = Color::Fog(lerp(SharedData::SeamlessRemoteFogNear.xyz, SharedData::SeamlessRemoteFogFar.xyz, fogFactor));
+			fogColor = Color::Fog(lerp(SharedData::SeamlessRemoteFogNear().xyz, SharedData::SeamlessRemoteFogFar().xyz, fogFactor));
 		}
 	}
 #		if defined(IBL)
