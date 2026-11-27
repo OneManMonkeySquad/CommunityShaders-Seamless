@@ -758,7 +758,7 @@ void Deferred::CopyShadowLightData()
 	if (!sunShadowLight)
 		return;
 
-	UploadShadowLight(sunShadowLight, globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV);
+	UploadShadowLight(sunShadowLight, Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV));
 }
 
 void Deferred::UploadShadowLight(RE::BSShadowDirectionalLight* sunShadowLight, ID3D11ShaderResourceView* a_shadowMaps)
@@ -784,7 +784,7 @@ void Deferred::UploadShadowLight(RE::BSShadowDirectionalLight* sunShadowLight, I
 	context->PSSetShaderResources(98, 1, &srv);
 
 	// t99: cascade depth array used by LightLimitFix::GetDirectionalShadow for PCF sampling.
-	ID3D11ShaderResourceView* cascadeSRV = Util::AsReal(a_shadowMaps);
+	ID3D11ShaderResourceView* cascadeSRV = a_shadowMaps;
 	context->PSSetShaderResources(99, 1, &cascadeSRV);
 }
 

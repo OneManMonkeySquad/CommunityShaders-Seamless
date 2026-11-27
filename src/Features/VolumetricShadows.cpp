@@ -64,8 +64,8 @@ void VolumetricShadows::CopyShadowLightData()
 	}
 
 	auto& depthStencils = globals::game::renderer->GetDepthStencilData().depthStencils;
-	Build(depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV,
-		depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM].depthSRV);
+	Build(Util::AsReal(depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV),
+		Util::AsReal(depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM].depthSRV));
 }
 
 void VolumetricShadows::RestoreWorld()
@@ -167,7 +167,7 @@ void VolumetricShadows::Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11Shad
 
 			// Get input dimensions for dispatch sizing
 			ID3D11Resource* shadowResource = nullptr;
-			shadowView->GetResource(Util::AsW32(&shadowResource));
+			shadowView->GetResource(&shadowResource);
 
 			if (shadowResource) {
 				ID3D11Texture2D* shadowTexture = nullptr;
@@ -191,7 +191,7 @@ void VolumetricShadows::Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11Shad
 						shadowTexture->GetDesc(&srcDesc);
 
 						// Dispatch downsample compute shader
-						ID3D11ShaderResourceView* csSrvs[2]{ Util::AsReal(shadowView), Util::AsReal(a_volumetricShadowMaps) };
+						ID3D11ShaderResourceView* csSrvs[2]{ shadowView, a_volumetricShadowMaps };
 						context->CSSetShaderResources(0, 2, csSrvs);
 
 						context->CSSetSamplers(0, 1, &linearSampler);
@@ -322,7 +322,7 @@ void VolumetricShadows::Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11Shad
 			}
 		}
 
-		auto* srv = shadowView ? (shadowCopyUpdated && shadowCopySRV ? shadowCopySRV : Util::AsReal(shadowView)) : nullptr;
+		auto* srv = shadowView ? (shadowCopyUpdated && shadowCopySRV ? shadowCopySRV : shadowView) : nullptr;
 		SetSharedShadowMapSRV(context, srv);
 	}
 }

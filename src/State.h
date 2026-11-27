@@ -770,7 +770,8 @@ public:
 	// portal is drawn after the world with its own light scene (another cell's directional light and
 	// ambient), so for that pass the lighting part is replaced and afterwards the world's data put back.
 	bool         portalSharedDataActive = false;
-	SharedDataCB sharedData{};  // the world's, as UpdateSharedData last uploaded it
+	// The world's, as UpdateSharedData last uploaded it; held apart: over-aligned, it padded State.
+	std::unique_ptr<SharedDataCB> sharedData = std::make_unique<SharedDataCB>();
 
 	// SeamlessSkyrim render-merge: the doors behind which other spaces are drawn in the main pass.
 	// Room 0 is the one the player can walk into (the camera can be in it, the street merged into

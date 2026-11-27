@@ -2586,7 +2586,7 @@ namespace
 void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior)
 {
 	// Everything that isn't lighting (camera, buffer size, frame counters, HDR) stays the world's.
-	SharedDataCB data = sharedData;
+	SharedDataCB data = *sharedData;
 	if (a_sun) {
 		// As UpdateSharedData colours the world's light.
 		const auto& light = a_sun->GetLightRuntimeData();
@@ -2659,7 +2659,7 @@ void State::EndPortalSharedData()
 		globals::deferred->CopyShadowLightData();
 		globals::features::volumetricShadows.RestoreWorld();
 	}
-	sharedDataCB->Update(sharedData);
+	sharedDataCB->Update(*sharedData);
 	auto [features, size] = GetFeatureBufferData(lastFeatureDataInWorld);
 	featureDataCB->Update(features, size);
 }
@@ -2883,7 +2883,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			}
 		}
 
-		sharedData = data;  // SeamlessSkyrim: the world's, put back after a portal pass
+		*sharedData = data;  // SeamlessSkyrim: the world's, put back after a portal pass
 		if (!portalSharedDataActive) {
 			sharedDataCB->Update(data);
 		}
