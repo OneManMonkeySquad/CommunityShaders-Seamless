@@ -438,14 +438,11 @@ public:
 		IsSecunda = 1 << 23,
 		IsStarField = 1 << 24,
 		IsGalaxyLayer = 1 << 25,
-		SeamlessRemote = 1 << 24,    // SeamlessSkyrim: the shape belongs to the space merged in behind a door
-		SeamlessUnmasked = 1 << 25,  // SeamlessSkyrim: the shape is drawn on both sides of the doorway (the player)
-		SeamlessPlace = 1 << 26,     // SeamlessSkyrim: a shape of a place placed in the world: masked at its doorway, lit as any
-		SeamlessOutdoor = 1 << 27,   // SeamlessSkyrim: an outdoor shape seen from inside a place: lit by the outdoors' light (SeamlessRemote*)
-		SeamlessRoom = 3 << 28,      // SeamlessSkyrim: which merged room a SeamlessRemote shape is in (Permutation::ExtraFlags::SeamlessRoomShift)
-		SeamlessLightView = 1 << 30,  // SeamlessSkyrim: drawn into a shadow map, from a light: never masked at a doorway
+		// SeamlessSkyrim: the tag its plugin gives the shape being drawn (SeamlessPortal_ShapeTag), in
+		// five bits this fork leaves free; Permutation::ExtraFlags::SeamlessShift in the shaders.
+		SeamlessTag = 31 << 24,
 	};
-	static constexpr uint32_t kSeamlessRoomShift = 28;
+	static constexpr uint32_t kSeamlessTagShift = 24;
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
 	enum class ExtraFeatureDescriptors : uint32_t
@@ -554,42 +551,10 @@ public:
 	// ambient), so for that pass the lighting part is replaced and afterwards the world's data put back.
 	bool         portalSharedDataActive = false;
 
-	// SeamlessSkyrim render-merge: the doors behind which other spaces are drawn in the main pass.
-	// Room 0 is the one the player can walk into (the camera can be in it, the street merged into
-	// an interior is it); the others are only seen from the street.
-	static constexpr int kSeamlessRooms = 4;
-	struct SeamlessDoor
-	{
-		bool        enabled = false;
-		RE::NiPoint3 center;
-		RE::NiPoint3 normal;
-		RE::NiPoint3 right;
-		float       halfWidth = 0;
-		float       halfHeight = 0;
-		bool        cameraInside = false;  // the camera is in the merged space (it went through the doorway)
-		bool        hasLighting = false;
-		float       lighting[19]{};  // directional colour, towards the light, ambient 3x4 rows, light scale
-		bool        hasFog = false;
-		float       fog[10]{};  // near, far, power, most it covers, near colour, far colour
-		float       daylight[3]{};  // seen from the street: the street's light through the doorway (radiance, rgb)
-	} seamlessRooms[kSeamlessRooms];
-	// The street's fog in front of the doorways of rooms merged into it (SeamlessPortal_SetFrontFog).
-	bool  seamlessHasFrontFog = false;
-	float seamlessFrontFog[10]{};  // as SeamlessDoor::fog
-	// Room 0 merged into the interior the player is in: its light coming out through its doorway into
-	// the player's space (SeamlessPortal_SetHostDaylight), the opening's radiance (rgb).
-	float seamlessHostDaylight[3]{};
-	// Room 0's doorway is a city gate (SeamlessPortal_SetGatePassage): the worldspace behind it is
-	// drawn by the portal pass, and the world's own shapes are masked through it only up to this far
-	// beyond its plane, where its far gate stands in the world; 0: not a gate.
-	float seamlessGatePassage = 0.0f;
-	[[nodiscard]] bool SeamlessAnyRoom() const
-	{
-		return std::ranges::any_of(seamlessRooms, [](const SeamlessDoor& a_room) { return a_room.enabled; });
-	}
+	// SeamlessSkyrim: what its plugin sends for the shaders (SeamlessPortal_SetShaderData), copied into
+	// the shared data as it is: [0] for the world's passes, [1] for a portal pass.
+	float4       seamlessData[2][kSeamlessData]{};
 	bool         lastFeatureDataInWorld = false;
-	// SeamlessSkyrim: the far door's plane for the next portal pass (SeamlessPortal_SetPortalClip).
-	float4       portalClip{};
 	// SeamlessSkyrim: the sun's shadows of the space the next portal pass draws, rendered by the
 	// plugin with that space's own shadow light into textures of its own (SeamlessPortal_SetPortalShadows).
 	struct PortalShadows

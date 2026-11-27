@@ -267,7 +267,7 @@ float3 SampleStreetFallback(float3 worldPos, float3 worldDir)
 	float3 envColor;
 	if (SharedData::iblSettings.DALCMode >= 2) {
 		float envLum = Color::RGBToLuminance(ImageBasedLighting::GetOutdoorIBL(0, float3(0, 0, 0)));
-		float3 dalc = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(worldDir, 0))) * SharedData::SeamlessRemoteDirDirection[0].w);
+		float3 dalc = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(worldDir, 0))) * SharedData::SeamlessRemoteDirDirection(0).w);
 		envColor = (Color::RGBToLuminance(ImageBasedLighting::GetOutdoorIBL(0, worldDir)) / max(envLum, 0.001)) * dalc * SharedData::iblSettings.DALCAmount;
 	} else {
 		const float3 streetDALC0 = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(0, 0))));
