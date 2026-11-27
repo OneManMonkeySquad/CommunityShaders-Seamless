@@ -532,7 +532,9 @@ PS_OUTPUT main(PS_INPUT input)
 	// through the camera's matrices it landed anywhere. The street merged into an interior lost
 	// the sun's shadows of everything solid (the well, the stalls, the people), keeping only
 	// those of alpha-tested shapes (pennants, hair), whose shadow map pixel shader has no mask.
-	const bool shadowMap = Permutation::VertexShaderDescriptor & (1 << 14);  // RenderShadowmap
+	// Not by the technique (RenderShadowmap, 1 << 14): the engine draws most statics' depth for the
+	// main view with it too, and the walls masked at Solitude's gate kept their depth, which hid the sky.
+	const bool shadowMap = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessLightView;
 	if (!shadowMap && (SharedData::SeamlessParams.x > 0 || any(SharedData::SeamlessPortalClip.xyz))) {
 		if (SharedData::SeamlessPortalClips(SharedData::SeamlessPixelPosition(input.PositionCS)))
 			discard;

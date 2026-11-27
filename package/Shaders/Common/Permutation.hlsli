@@ -88,6 +88,7 @@ namespace Permutation
 		static const uint SeamlessPlace = (1 << 17);     // SeamlessSkyrim: shape of a place in the world: masked at its doorway, lit as any
 		static const uint SeamlessOutdoor = (1 << 18);   // SeamlessSkyrim: outdoor shape seen from inside a place: lit by SeamlessRemote*
 		static const uint SeamlessRoomShift = 7;         // SeamlessSkyrim: bits 7-8, which merged room a SeamlessRemote shape is in
+		static const uint SeamlessLightView = (1 << 14);  // SeamlessSkyrim: drawn into a shadow map, from a light: never masked
 		// Fork-only flags reserve the high end so upstream's next sequential flag never collides.
 		static const uint TreeBend = (1u << 28);
 		static const uint IsEye = (1u << 31);

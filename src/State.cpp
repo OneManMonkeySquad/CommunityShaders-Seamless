@@ -96,10 +96,25 @@ void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 	constexpr auto seamlessPlace = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessPlace);
 	constexpr auto seamlessOutdoor = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessOutdoor);
 	constexpr auto seamlessRoom = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessRoom);
-	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | seamlessRemote | seamlessUnmasked | seamlessPlace | seamlessOutdoor | seamlessRoom);
+	constexpr auto seamlessLightView = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessLightView);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | seamlessRemote | seamlessUnmasked | seamlessPlace | seamlessOutdoor | seamlessRoom | seamlessLightView);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+
+	// SeamlessSkyrim: a shadow map is drawn from a light, and a doorway mask taken through the
+	// camera's matrices lands anywhere there. Told by the depth target: the technique doesn't say,
+	// the engine draws most statics' depth for the main view with the shadow map technique too.
+	switch (globals::game::shadowState->GetRuntimeData().depthStencil) {
+	case RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS_ESRAM:
+	case RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM:
+	case RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS:
+	case RE::RENDER_TARGETS_DEPTHSTENCIL::kPRECIPITATION_OCCLUSION_MAP:
+		permutationData.ExtraShaderDescriptor |= seamlessLightView;
+		break;
+	default:
+		break;
+	}
 
 	// SeamlessSkyrim says which shapes belong to the space merged in behind a door; the pixel
 	// shader masks the two spaces against each other.
@@ -2589,12 +2604,13 @@ void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior
 	data.SeamlessPortalClip = portalClip;
 	// The doorway mask as set now, not as the world's frame had it: a seam of SeamlessSkyrim's draws
 	// the world again through its far door, masked at that door (set just before the pass begins).
-	// The portal pass draws one space: only room 0's doorway, the others' shapes aren't in it.
+	// The portal pass draws one space: only room 0's doorway, the others' shapes aren't in it. A city
+	// gate's doorway is in the world, not in the space the pass draws.
 	const auto& door = seamlessRooms[0];
 	for (int room = 1; room < kSeamlessRooms; ++room) {
 		data.SeamlessDoorPlane[room].w = 0.0f;
 	}
-	if (door.enabled) {
+	if (door.enabled && seamlessGatePassage <= 0.0f) {
 		data.SeamlessDoorPlane[0] = { door.normal.x, door.normal.y, door.normal.z, 1.0f };
 		data.SeamlessDoorCenter[0] = { door.center.x, door.center.y, door.center.z, door.halfWidth };
 		data.SeamlessDoorRight[0] = { door.right.x, door.right.y, door.right.z, door.halfHeight };
@@ -2810,7 +2826,9 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		// SeamlessSkyrim merged doors, in world coordinates (the shader makes them camera-relative).
 		if (SeamlessAnyRoom() && SeamlessMergeDebug() != 2) {
 			// w: the sun's shadows are on for the merged street alone (SeamlessPortal_SetInteriorSun).
-			data.SeamlessParams = { 1.0f, 0.0f, seamlessRooms[0].enabled && seamlessRooms[0].cameraInside ? 1.0f : 0.0f, globals::features::interiorSun.seamlessSun ? 1.0f : 0.0f };
+			// y: room 0 is a city gate, masking the world up to this far beyond it.
+			data.SeamlessParams = { 1.0f, seamlessRooms[0].enabled ? seamlessGatePassage : 0.0f, seamlessRooms[0].enabled && seamlessRooms[0].cameraInside ? 1.0f : 0.0f,
+				globals::features::interiorSun.seamlessSun ? 1.0f : 0.0f };
 			for (int room = 0; room < kSeamlessRooms; ++room) {
 				const auto& door = seamlessRooms[room];
 				data.SeamlessDoorPlane[room] = { door.normal.x, door.normal.y, door.normal.z, door.enabled ? 1.0f : 0.0f };
