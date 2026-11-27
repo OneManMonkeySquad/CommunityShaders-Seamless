@@ -72,6 +72,10 @@ public:
 	void CopyShadowLightData();
 	/** @brief Binds the current shared shadow map for pixel shaders. */
 	void SetShaderResources(ID3D11DeviceContext* a_context);
+	/** @brief Builds the VSM from the given shadow map arrays and binds it (SeamlessSkyrim: also a portal pass's own). */
+	void Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps);
+	/** @brief SeamlessSkyrim: the world's VSM again after a portal pass built its own into the same textures. */
+	void RestoreWorld();
 
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;

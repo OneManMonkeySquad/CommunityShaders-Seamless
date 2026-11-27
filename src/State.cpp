@@ -2622,8 +2622,14 @@ void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior
 		data.SeamlessDoorPlane[0].w = 0.0f;
 		data.SeamlessParams = { 0.0f, 0.0f, 0.0f, 0.0f };
 	}
-	// The world's shadow maps are of the world, not of the other side of the door.
-	data.HasDirectionalShadows = false;
+	// The world's shadow maps are of the world, not of the other side of the door. The other side's
+	// own, when the plugin rendered them: its sun, its cascades around the portal camera.
+	portalShadowsBound = !a_interior && portalShadows.light && portalShadows.shadowMaps && globals::features::volumetricShadows.loaded;
+	data.HasDirectionalShadows = portalShadowsBound;
+	if (portalShadowsBound) {
+		globals::deferred->UploadShadowLight(portalShadows.light, portalShadows.shadowMaps);
+		globals::features::volumetricShadows.Build(portalShadows.shadowMaps, portalShadows.volumetricShadowMaps);
+	}
 	// The caller has just loaded the other side's directional ambient (Sky::SetDirectionalAmbientColors).
 	SetAmbientSH(data, globals::game::smState->directionalAmbientTransform);
 	sharedDataCB->Update(data);
@@ -2645,6 +2651,10 @@ void State::EndPortalSharedData()
 	Util::SetInteriorOverride(std::nullopt);
 	// The world's own binding back: bound by the IBL prepass outdoors, none indoors.
 	globals::features::ibl.BindForPortal(!Util::IsInterior());
+	if (std::exchange(portalShadowsBound, false)) {
+		globals::deferred->CopyShadowLightData();
+		globals::features::volumetricShadows.RestoreWorld();
+	}
 	sharedDataCB->Update(sharedData);
 	auto [features, size] = GetFeatureBufferData(lastFeatureDataInWorld);
 	featureDataCB->Update(features, size);

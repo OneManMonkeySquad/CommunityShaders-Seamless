@@ -153,6 +153,8 @@ public:
 	 * once shadow maps have been rendered.
 	 */
 	void CopyShadowLightData();
+	/** @brief Uploads one shadow light's parameters to t98 and its cascades to t99 (SeamlessSkyrim: also a portal pass's own sun). */
+	void UploadShadowLight(RE::BSShadowDirectionalLight* a_light, ID3D11ShaderResourceView* a_shadowMaps);
 
 	ID3D11BlendState* deferredBlendStates[7][2][13][2];
 	ID3D11BlendState* forwardBlendStates[7][2][13][2];

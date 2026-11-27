@@ -58,17 +58,28 @@ void VolumetricShadows::CopyShadowLightData()
 	ZoneScoped;
 	CS_GPU_PASS("VolumetricShadows::CopyShadowLightData");
 
+	if (!globals::state->HasDirectionalShadows()) {
+		SetSharedShadowMapSRV(globals::d3d::context, nullptr);
+		return;
+	}
+
+	auto& depthStencils = globals::game::renderer->GetDepthStencilData().depthStencils;
+	Build(depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV,
+		depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM].depthSRV);
+}
+
+void VolumetricShadows::RestoreWorld()
+{
+	// The world's maps are still in the engine's targets: a portal pass draws into its own.
+	CopyShadowLightData();
+}
+
+void VolumetricShadows::Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps)
+{
 	auto context = globals::d3d::context;
 
 	{
-		if (!globals::state->HasDirectionalShadows()) {
-			SetSharedShadowMapSRV(context, nullptr);
-			return;
-		}
-
-		auto* shadowView = globals::game::renderer->GetDepthStencilData()
-		                       .depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM]
-		                       .depthSRV;
+		auto* shadowView = a_shadowMaps;
 
 		// Set once all four downsample/blur passes below actually dispatch --
 		// gates whether shadowCopySRV (this pass's output) or the unfiltered
@@ -180,10 +191,7 @@ void VolumetricShadows::CopyShadowLightData()
 						shadowTexture->GetDesc(&srcDesc);
 
 						// Dispatch downsample compute shader
-						auto renderer = globals::game::renderer;
-						auto& esramDepthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM];
-
-						ID3D11ShaderResourceView* csSrvs[2]{ Util::AsReal(shadowView), Util::AsReal(esramDepthStencil.depthSRV) };
+						ID3D11ShaderResourceView* csSrvs[2]{ Util::AsReal(shadowView), Util::AsReal(a_volumetricShadowMaps) };
 						context->CSSetShaderResources(0, 2, csSrvs);
 
 						context->CSSetSamplers(0, 1, &linearSampler);
