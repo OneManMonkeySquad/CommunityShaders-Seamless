@@ -480,6 +480,12 @@ public:
 		ProjectedTextureIsSRGB = 1 << 12,
 		GrassPBR = 1 << 13,
 		NoSkyScattering = 1 << 9,  ///< Cloud layer drawn without Effects11 cloud scattering
+		// SeamlessSkyrim: in bits this fork leaves free (7, 8, 15-18).
+		SeamlessRemote = 1 << 15,    // SeamlessSkyrim: the shape belongs to the space merged in behind a door
+		SeamlessUnmasked = 1 << 16,  // SeamlessSkyrim: the shape is drawn on both sides of the doorway (the player)
+		SeamlessPlace = 1 << 17,     // SeamlessSkyrim: a shape of a place placed in the world: masked at its doorway, lit as any
+		SeamlessOutdoor = 1 << 18,   // SeamlessSkyrim: an outdoor shape seen from inside a place: lit by the outdoors' light (SeamlessRemote*)
+		SeamlessRoom = 3 << 7,       // SeamlessSkyrim: which merged room a SeamlessRemote shape is in (Permutation::ExtraFlags::SeamlessRoomShift)
 		// --- Open Shaders fork-only flags below: reserved high end, not upstream's sequence. ---
 		IsEye = 1u << 31,
 		IsCharacterRainSurface = 1u << 30,
@@ -495,6 +501,7 @@ public:
 		MenuItem = 1u << 20,
 		CarriedShadowLight = 1u << 19
 	};
+	static constexpr uint32_t kSeamlessRoomShift = 7;
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
 	enum class ExtraFeatureDescriptors : uint32_t
@@ -716,8 +723,21 @@ public:
 		std::array<uint32_t, 4> WindFieldActiveCounts;
 		std::array<WindField::TransientWindSource, WindField::kTransientImpulseCapacity> WindFieldTransientImpulses;
 		std::array<WindField::TransientWindSource, WindField::kTransientImpulseCapacity> WindFieldPreviousTransientImpulses;
+		// SeamlessSkyrim, by merged room, see SharedData.hlsli.
+		float4 SeamlessDoorPlane[4];           // xyz: unit normal through the door into the merged space, w: 1 in use
+		float4 SeamlessDoorCenter[4];          // xyz: doorway centre in world coordinates, w: half width
+		float4 SeamlessDoorRight[4];           // xyz: unit horizontal axis of the doorway, w: half height
+		float4 SeamlessParams;                 // x: 1 while any room is merged in, z: 1 with the camera in room 0, w: sun shadows for the merged street only
+		float4 SeamlessRemoteDirColor[4];      // w: 1 when the merged space has its own lighting
+		float4 SeamlessRemoteDirDirection[4];  // towards the light, w: light scale
+		float4 SeamlessRemoteAmbient[12];      // per room, rows of the 3x4 directional ambient matrix
+		float4 SeamlessPortalClip;             // portal pass: world plane, xyz unit normal, w offset; kept where dot(P, n) >= w; 0 = off
+		float4 SeamlessRemoteFogParam;         // the merged space's fog, as the engine's FogParam
+		float4 SeamlessRemoteFogNear;          // near colour, w: 1 when set
+		float4 SeamlessRemoteFogFar;           // far colour
 	};
 	STATIC_ASSERT_ALIGNAS_16(SharedDataCB);
+	static_assert(offsetof(SharedDataCB, SeamlessDoorPlane) % 16 == 0);
 	// Each float4 cbuffer field must start on a 16-byte boundary to match the HLSL SharedData
 	// layout — a stray scalar inserted above would silently shift these and corrupt shader reads.
 	static_assert(offsetof(SharedDataCB, VRFoveationData0) % 16 == 0);
@@ -739,6 +759,40 @@ public:
 
 	std::unique_ptr<ConstantBuffer> sharedDataCB;
 	std::unique_ptr<ConstantBuffer> featureDataCB;
+
+	// SeamlessSkyrim: the shared data is computed once per frame for the world (sharedData). A door
+	// portal is drawn after the world with its own light scene (another cell's directional light and
+	// ambient), so for that pass the lighting part is replaced and afterwards the world's data put back.
+	bool         portalSharedDataActive = false;
+	SharedDataCB sharedData{};  // the world's, as UpdateSharedData last uploaded it
+
+	// SeamlessSkyrim render-merge: the doors behind which other spaces are drawn in the main pass.
+	// Room 0 is the one the player can walk into (the camera can be in it, the street merged into
+	// an interior is it); the others are only seen from the street.
+	static constexpr int kSeamlessRooms = 4;
+	struct SeamlessDoor
+	{
+		bool        enabled = false;
+		RE::NiPoint3 center;
+		RE::NiPoint3 normal;
+		RE::NiPoint3 right;
+		float       halfWidth = 0;
+		float       halfHeight = 0;
+		bool        cameraInside = false;  // the camera is in the merged space (it went through the doorway)
+		bool        hasLighting = false;
+		float       lighting[19]{};  // directional colour, towards the light, ambient 3x4 rows, light scale
+		bool        hasFog = false;
+		float       fog[10]{};  // near, far, power, most it covers, near colour, far colour
+	} seamlessRooms[kSeamlessRooms];
+	[[nodiscard]] bool SeamlessAnyRoom() const
+	{
+		return std::ranges::any_of(seamlessRooms, [](const SeamlessDoor& a_room) { return a_room.enabled; });
+	}
+	bool         lastFeatureDataInWorld = false;
+	// SeamlessSkyrim: the far door's plane for the next portal pass (SeamlessPortal_SetPortalClip).
+	float4       portalClip{};
+	void         BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior);
+	void         EndPortalSharedData();
 
 	PermutationCB permutationData{};
 	PermutationCB permutationDataPrevious{};

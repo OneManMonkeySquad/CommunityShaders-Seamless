@@ -1,6 +1,9 @@
 #include "BuildInfo.h"
 #include "Compatibility.h"
 #include "Deferred.h"
+#include "Features/InteriorSun.h"
+#include "Features/SkySync.h"
+#include "Features/Skylighting.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
@@ -68,6 +71,128 @@ SKSE_PLUGIN_VERSION = []() noexcept {
 	v.UsesNoStructs();
 	return v;
 }();
+
+// SeamlessSkyrim: its exports, looked up by name (GetProcAddress).
+#define DLLEXPORT __declspec(dllexport)
+
+// SeamlessSkyrim door portals: called around a portal pass (see State::BeginPortalSharedData).
+extern "C" DLLEXPORT void SeamlessPortal_BeginPass(RE::NiDirectionalLight* a_sun, bool a_interior)
+{
+	if (globals::state && globals::state->sharedDataCB) {
+		globals::state->BeginPortalSharedData(a_sun, a_interior);
+	}
+	// The player may walk through this door next: the other kind of space must not compile its
+	// composite shader on the main thread then.
+	if (globals::deferred) {
+		globals::deferred->PrecompileComposites();
+	}
+}
+
+// SeamlessSkyrim: the plane of the door the portal camera looks out through, in world
+// coordinates (unit normal pointing away from the camera, offset), for the next portal passes;
+// nullptr = none. Everything on the camera's side of it is not drawn in a portal pass.
+extern "C" DLLEXPORT void SeamlessPortal_SetPortalClip(const float* a_plane)
+{
+	if (globals::state) {
+		globals::state->portalClip = a_plane ? float4{ a_plane[0], a_plane[1], a_plane[2], a_plane[3] } : float4{};
+	}
+}
+
+// SeamlessSkyrim render-merge: a_door = centre(3), normal(3), right(3), half width, half height
+// in world coordinates, 1 with the camera in the room (room 0 only), or nullptr when nothing is
+// merged behind that door. a_room: 0..3, see State::seamlessRooms.
+extern "C" DLLEXPORT void SeamlessPortal_SetMergedRoomDoor(int a_room, const float* a_door)
+{
+	if (!globals::state || a_room < 0 || a_room >= State::kSeamlessRooms) {
+		return;
+	}
+	auto& door = globals::state->seamlessRooms[a_room];
+	door.enabled = a_door != nullptr;
+	if (a_door) {
+		door.center = { a_door[0], a_door[1], a_door[2] };
+		door.normal = { a_door[3], a_door[4], a_door[5] };
+		door.right = { a_door[6], a_door[7], a_door[8] };
+		door.halfWidth = a_door[9];
+		door.halfHeight = a_door[10];
+		door.cameraInside = a_room == 0 && a_door[11] > 0.5f;
+	}
+}
+
+// Room 0's: the one merged room of a SeamlessSkyrim that merges only one.
+extern "C" DLLEXPORT void SeamlessPortal_SetMergedDoor(const float* a_door)
+{
+	SeamlessPortal_SetMergedRoomDoor(0, a_door);
+}
+
+// The merged space's own lighting (see SharedData::SeamlessRemote*): 3 directional colour,
+// 3 direction towards the light, 12 directional ambient (3x4 rows), all in world space, 1 scale for
+// the space's lights and ambient; or nullptr for "lit like the world". a_room as for the door.
+extern "C" DLLEXPORT void SeamlessPortal_SetMergedRoomLighting(int a_room, const float* a_lighting)
+{
+	if (!globals::state || a_room < 0 || a_room >= State::kSeamlessRooms) {
+		return;
+	}
+	auto& door = globals::state->seamlessRooms[a_room];
+	door.hasLighting = a_lighting != nullptr;
+	if (a_lighting) {
+		std::copy_n(a_lighting, 19, door.lighting);
+	}
+}
+
+extern "C" DLLEXPORT void SeamlessPortal_SetMergedLighting(const float* a_lighting)
+{
+	SeamlessPortal_SetMergedRoomLighting(0, a_lighting);
+}
+
+// The direction toward the sun outdoors at a_hour as Sky Sync turns it, from the sun's position
+// vanilla gives it then (3 floats each). False: Sky Sync doesn't place the sun (off, or night).
+// Indoors the sky updates no sun: the street merged into an interior is lit with this.
+extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const float* a_vanillaSunPosition, float* o_towardSun)
+{
+	RE::NiPoint3 towardSun;
+	if (!globals::features::skySync.OutdoorSunDirection(a_hour, { a_vanillaSunPosition[0], a_vanillaSunPosition[1], a_vanillaSunPosition[2] }, towardSun))
+		return false;
+	o_towardSun[0] = towardSun.x;
+	o_towardSun[1] = towardSun.y;
+	o_towardSun[2] = towardSun.z;
+	return true;
+}
+
+// The street merged into an interior: the sun's light and shadows on (Interior Sun), as for an
+// interior flagged for them.
+extern "C" DLLEXPORT void SeamlessPortal_SetInteriorSun(bool a_on)
+{
+	globals::features::interiorSun.seamlessSun = a_on;
+}
+
+// The merged space's own distance fog (near, far, power, most it covers, near colour, far
+// colour); nullptr = fogged like the world.
+extern "C" DLLEXPORT void SeamlessPortal_SetMergedFog(const float* a_fog)
+{
+	if (!globals::state) {
+		return;
+	}
+	// Only the street merged into an interior has a fog of its own, and it is room 0.
+	auto& door = globals::state->seamlessRooms[0];
+	door.hasFog = a_fog != nullptr;
+	if (a_fog) {
+		std::copy_n(a_fog, 10, door.fog);
+	}
+}
+
+// SeamlessSkyrim walked the player out of a doorway: the skylighting probes around the street settle
+// in the next frames at once, as they would behind a loading screen.
+extern "C" DLLEXPORT void SeamlessPortal_SettleSkylighting()
+{
+	globals::features::skylighting.seamlessSettleFrames = 16;
+}
+
+extern "C" DLLEXPORT void SeamlessPortal_EndPass()
+{
+	if (globals::state && globals::state->portalSharedDataActive) {
+		globals::state->EndPortalSharedData();
+	}
+}
 
 SKSE_PLUGIN_QUERY(const SKSE::QueryInterface*, SKSE::PluginInfo* pluginInfo)
 {

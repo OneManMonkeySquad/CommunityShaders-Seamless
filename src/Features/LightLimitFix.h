@@ -558,6 +558,9 @@ public:
 	/** @brief Collects portal-strict point lights from the render pass into the strict light constant buffer. */
 	void BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(RE::BSRenderPass* a_pass);
 
+	/** @brief SeamlessSkyrim: strict lights for passes drawn with the portal light scene (State slot 3). Returns false for any other pass. */
+	bool SetupPortalStrictLights(RE::BSRenderPass* a_pass);
+
 	/** @brief Post-geometry setup: uploads the strict light constant buffer to the GPU if changed. */
 	void BSLightingShader_SetupGeometry_After(RE::BSRenderPass* a_pass);
 

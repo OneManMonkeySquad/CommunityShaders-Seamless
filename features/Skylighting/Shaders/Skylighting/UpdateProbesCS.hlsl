@@ -98,14 +98,28 @@ static const float3 noise3D[32] = {
 		float visibility = srcOcclusionDepth.SampleCmpLevelZero(comparisonSampler, occlusionUV, cellCentreOS.z);
 
 		sh2 occlusionSH = settings.OcclusionSHBasis4Pi * visibility;
-		if (isValid) {
-			float lerpFactor = rcp(accumFrames);
-			sh2 prevProbeSH = unitSH;
-			if (accumFrames > 1)
-				prevProbeSH += (outProbeArray[probeTexID] - unitSH) * fadeInThreshold / min(fadeInThreshold, accumFrames - 1);  // inverse confidence
-			occlusionSH = lerp(prevProbeSH, occlusionSH, lerpFactor);
+		if (settings.SeamlessSettle) {
+			// SeamlessSkyrim: walked out of a doorway there was no loading screen to hide the fade-in,
+			// and the street was lit as if nothing stood over it, darkening for seconds. These frames,
+			// a probe is taken at full confidence from its first sample on, and the following ones
+			// are averaged into it. Stored as fadeInThreshold frames and up: what the fade-in below
+			// reads as fully confident, so the usual accumulation goes on from there.
+			if (storedAccumFrames < (uint)fadeInThreshold) {
+				accumFrames = (uint)fadeInThreshold;
+			} else {
+				occlusionSH = lerp(outProbeArray[probeTexID], occlusionSH, rcp(storedAccumFrames - (uint)fadeInThreshold + 2));
+				accumFrames = storedAccumFrames + 1;
+			}
+		} else {
+			if (isValid) {
+				float lerpFactor = rcp(accumFrames);
+				sh2 prevProbeSH = unitSH;
+				if (accumFrames > 1)
+					prevProbeSH += (outProbeArray[probeTexID] - unitSH) * fadeInThreshold / min(fadeInThreshold, accumFrames - 1);  // inverse confidence
+				occlusionSH = lerp(prevProbeSH, occlusionSH, lerpFactor);
+			}
+			occlusionSH = lerp(unitSH, occlusionSH, min(fadeInThreshold, accumFrames) / fadeInThreshold);  // confidence fade in
 		}
-		occlusionSH = lerp(unitSH, occlusionSH, min(fadeInThreshold, accumFrames) / fadeInThreshold);  // confidence fade in
 
 		outProbeArray[probeTexID] = occlusionSH;
 		storedAccumFrames = min(accumFrames, 255u);

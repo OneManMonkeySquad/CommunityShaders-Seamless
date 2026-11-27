@@ -414,6 +414,13 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		sliceCursor = 0;
 		sliceCaptureMask = 0;
 	}
+	// SeamlessSkyrim: walked out of a doorway (SeamlessPortal_SettleSkylighting), every probe is updated in
+	// each of the settled captures, not a few slices at a time: a probe settles only when it is updated.
+	if (seamlessSettleFrames.load() > 0 && forcedFullUpdateFrames < 4u) {
+		forcedFullUpdateFrames = 4u;
+		sliceCursor = 0;
+		sliceCaptureMask = 0;
+	}
 	dispatchSliceStart = 0;
 	dispatchSliceCount = probeArrayDims[2];
 	if (settings.EnableIncrementalProbeUpdates && forcedFullUpdateFrames == 0) {
@@ -442,6 +449,7 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		.ProbeArrayWorldSize = occlusionDistance,
 		.Enabled = settings.EnableSkylighting,
 		.AccumulateOcclusion = !zenithFrame,
+		.SeamlessSettle = seamlessSettleFrames.load() > 0 ? 1u : 0u,
 		.SliceStart = dispatchSliceStart,
 		.SliceCount = dispatchSliceCount
 	};
@@ -551,6 +559,10 @@ void Skylighting::Prepass()
 			context->Dispatch((probeArrayDims[0] + 7u) >> 3, (probeArrayDims[1] + 7u) >> 3, dispatchSliceCount);
 			lastProbeUpdateCapture = frameCount;
 			lastProbeUpdateFrame = globals::state->frameCount;
+			// A zenith frame takes no occlusion sample, so it doesn't count as a settled update.
+			if (!zenithFrame && seamlessSettleFrames.load() > 0) {
+				--seamlessSettleFrames;
+			}
 			if (!zenithFrame && (forcedFullUpdateFrames > 0 || settings.EnableIncrementalProbeUpdates)) {
 				sliceCaptureMask |= 1u << occlusionCaptureCorner;
 				if (sliceCaptureMask == 0xFu) {

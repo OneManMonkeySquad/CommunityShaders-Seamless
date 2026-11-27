@@ -84,7 +84,8 @@ void InteriorSun::PostPostLoad()
 
 void InteriorSun::EarlyPrepass()
 {
-	isInteriorWithSun = IsInteriorWithSun(RE::TES::GetSingleton()->interiorCell);
+	const auto cell = RE::TES::GetSingleton()->interiorCell;
+	isInteriorWithSun = IsInteriorWithSun(cell) || (cell && seamlessSun);
 	if (!isInteriorWithSun && !arraysCleared) {
 		ClearArrays();
 		currentCell = nullptr;
@@ -97,11 +98,26 @@ bool InteriorSun::IsInteriorWithSun(const RE::TESObjectCELL* cell)
 	return cell && cell->cellFlags.all(RE::TESObjectCELL::Flag::kIsInteriorCell, RE::TESObjectCELL::Flag::kShowSky, RE::TESObjectCELL::Flag::kUseSkyLighting, static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows));
 }
 
+bool InteriorSun::IsSeamlessStreetShape(const RE::BSRenderPass* pass) const
+{
+	using IsMerged_t = bool (*)(RE::BSGeometry*);
+	static const IsMerged_t isMergedShape = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<IsMerged_t>(GetProcAddress(module, "SeamlessPortal_IsMergedShape")) : nullptr;
+	}();
+	return seamlessSun && isMergedShape && pass->geometry && isMergedShape(pass->geometry);
+}
+
 RE::TESWorldSpace* InteriorSun::GetWorldSpace::thunk(RE::TES* tes)
 {
 	if (const auto cell = tes->interiorCell)
-		return IsInteriorWithSun(cell) ? enableInteriorSun : disableInteriorSun;
-	return func(tes);
+		return IsInteriorWithSun(cell) || globals::features::interiorSun.seamlessSun ? enableInteriorSun : disableInteriorSun;
+	// While a new game starts there is briefly neither an interior cell nor a worldspace, and the
+	// patched call sites read the returned worldspace's flags unconditionally (the NOPed jne in
+	// ID 36561 used to skip them for interiors): treat "no worldspace" as "no sun".
+	if (const auto worldSpace = func(tes))
+		return worldSpace;
+	return disableInteriorSun;
 }
 
 RE::TESWorldSpace* InteriorSun::enableInteriorSun = [] {

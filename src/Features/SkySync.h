@@ -120,6 +120,17 @@ public:
 	 */
 	Caster GetMoonLightCaster(const RE::Sky* sky) const;
 
+	/**
+	 * @brief SeamlessSkyrim: where the sun stands outdoors at a_hour, as the shadows outdoors have it
+	 * (the sun's path, the low sun held at the minimum elevation), while the player is indoors and
+	 * the sky updates no sun.
+	 * @param a_vanillaSunPosition The sun's position as vanilla's Sun::Update puts it at a_hour (not
+	 * needed here: this Sky Sync computes vanilla's path itself).
+	 * @param o_towardSun The direction toward the sun.
+	 * @return False when Sky Sync is off, or the sun is under the horizon (the moons cast then).
+	 */
+	bool OutdoorSunDirection(float a_hour, const RE::NiPoint3& a_vanillaSunPosition, RE::NiPoint3& o_towardSun) const;
+
 private:
 	enum class CellFlagExt : uint16_t
 	{

@@ -217,7 +217,9 @@ void IBL::RestoreDefaultSettings()
 
 IBL::PerFrame IBL::GetCommonBufferData() const
 {
-	const bool sceneDisabled = IsDisabledForCurrentScene();
+	// SeamlessSkyrim: an outdoor view drawn from indoors has no IBL to use before the player has
+	// been outdoors once (loaded a game indoors).
+	const bool sceneDisabled = IsDisabledForCurrentScene() || (globals::state && globals::state->portalSharedDataActive && !computedOutdoors);
 	const bool managedByENB = IsManagedByENB();
 	const Settings source = managedByENB ? Settings{} : settings;
 	PerFrame data = {
@@ -276,6 +278,11 @@ bool IBL::IsDisabledForCurrentScene() const
 	const auto state = globals::state;
 	if (!state)
 		return false;
+
+	// SeamlessSkyrim portal passes aren't in the world pass, so IBL would use its static menu
+	// lighting in place of the space's own ambient there.
+	if (state->portalSharedDataActive)
+		return true;
 
 	if (state->IsMainOrLoadingMenuOpen())
 		return settings.DisableInLoadingScreen;
@@ -553,6 +560,22 @@ void IBL::Prepass()
 		ID3D11ShaderResourceView* views[2]{ envIBLTexture->srv.get(), skyIBLTexture->srv.get() };
 		context->PSSetShaderResources(76, 2, views);
 	}
+	// Indoors the textures hold the interior's IBL.
+	if (!Util::IsInterior())
+		computedOutdoors = true;
+}
+
+void IBL::BindForPortal(bool a_outdoors)
+{
+	// SeamlessSkyrim: the street seen through a doorway from indoors was lit without the sky's IBL
+	// (the textures weren't bound indoors), so it didn't match the street seen from outside. They
+	// still hold the sky of the last time the player was out, which is what the street looks like.
+	ID3D11ShaderResourceView* views[2]{ nullptr, nullptr };
+	if (a_outdoors && computedOutdoors && envIBLTexture && skyIBLTexture) {
+		views[0] = envIBLTexture->srv.get();
+		views[1] = skyIBLTexture->srv.get();
+	}
+	globals::d3d::context->PSSetShaderResources(76, 2, views);
 }
 
 void IBL::SetupResources()

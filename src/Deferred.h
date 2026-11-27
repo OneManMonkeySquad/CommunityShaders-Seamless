@@ -140,6 +140,13 @@ public:
 	ID3D11ComputeShader* GetComputeMainCompositeInterior();
 
 	/**
+	 * @brief SeamlessSkyrim: compiles both composite shaders on a background thread, once. Without a
+	 * loading screen, the first frame in the other kind of space otherwise compiled one on the
+	 * main thread (~150 ms).
+	 */
+	void PrecompileComposites();
+
+	/**
 	 * @brief Uploads directional shadow parameters from BSShadowDirectionalLight to the t98 structured buffer.
 	 *
 	 * Reads cascade splits and world-to-shadow projections. Called during EarlyPrepasses
@@ -159,6 +166,7 @@ public:
 
 	Util::LazyShader<ID3D11ComputeShader> mainCompositeCS;
 	Util::LazyShader<ID3D11ComputeShader> mainCompositeInteriorCS;
+	std::mutex compositeLock;  // SeamlessSkyrim: the composites may be compiled on a background thread
 
 	// Directional shadow structured buffer (t98): cascade splits and projections.
 	Buffer* directionalShadowLights = nullptr;

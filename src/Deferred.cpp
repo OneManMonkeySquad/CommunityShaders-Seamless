@@ -114,6 +114,11 @@ void SetupRenderTarget(RE::RENDER_TARGET target, D3D11_TEXTURE2D_DESC texDesc, D
 
 void Deferred::SetupResources()
 {
+	// SeamlessSkyrim: compiled now, not on first use. First used on the first outdoor frame after
+	// loading indoors; behind a load door that frame is hidden, through a seamless door it was a
+	// 100-300 ms stall mid-walk. On a background thread, as for the portal pass.
+	PrecompileComposites();
+
 	auto renderer = globals::game::renderer;
 
 	{
@@ -776,12 +781,25 @@ void Deferred::CopyShadowLightData()
 
 void Deferred::ClearShaderCache()
 {
+	std::lock_guard lock(compositeLock);
 	mainCompositeCS.Reset();
 	mainCompositeInteriorCS.Reset();
 }
 
+void Deferred::PrecompileComposites()
+{
+	static std::once_flag once;
+	std::call_once(once, [this] {
+		std::thread([this] {
+			GetComputeMainComposite();
+			GetComputeMainCompositeInterior();
+		}).detach();
+	});
+}
+
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 {
+	std::lock_guard lock(compositeLock);
 	std::vector<std::pair<const char*, const char*>> defines;
 
 	if (globals::features::dynamicCubemaps.loaded)
@@ -812,6 +830,7 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 {
+	std::lock_guard lock(compositeLock);
 	std::vector<std::pair<const char*, const char*>> defines;
 	defines.push_back({ "INTERIOR", nullptr });
 

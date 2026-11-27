@@ -83,6 +83,11 @@ namespace Permutation
 		static const uint NoSkyScattering = (1 << 9);
 		static const uint ProjectedTextureIsSRGB = (1 << 12);
 		static const uint GrassPBR = (1 << 13);
+		static const uint SeamlessRemote = (1 << 15);    // SeamlessSkyrim: shape of the space merged in behind a door
+		static const uint SeamlessUnmasked = (1 << 16);  // SeamlessSkyrim: drawn on both sides of the doorway (the player)
+		static const uint SeamlessPlace = (1 << 17);     // SeamlessSkyrim: shape of a place in the world: masked at its doorway, lit as any
+		static const uint SeamlessOutdoor = (1 << 18);   // SeamlessSkyrim: outdoor shape seen from inside a place: lit by SeamlessRemote*
+		static const uint SeamlessRoomShift = 7;         // SeamlessSkyrim: bits 7-8, which merged room a SeamlessRemote shape is in
 		// Fork-only flags reserve the high end so upstream's next sequential flag never collides.
 		static const uint TreeBend = (1u << 28);
 		static const uint IsEye = (1u << 31);

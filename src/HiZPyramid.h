@@ -35,8 +35,10 @@ public:
 	/** @brief Returns the usable mip count; 1 when SPD is unavailable. */
 	uint32_t GetMipCount() const { return spdCS && texture ? texture->desc.MipLevels : 1u; }
 
-	/** @brief Creates the reduction parameter buffer. */
+	/** @brief Creates the reduction parameter buffer and compiles the shaders. */
 	void SetupResources();
+	/** @brief Compiles the compute shaders not compiled yet. False if the base shader failed. */
+	bool CompileShaders();
 	/** @brief Clears shaders and compilation failures for a retry on next use. */
 	void ClearShaderCache();
 
