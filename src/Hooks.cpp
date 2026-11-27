@@ -307,6 +307,22 @@ namespace UtilityExtensions
 	};
 }
 
+namespace WaterExtensions
+{
+	// SeamlessSkyrim: water is masked at a merged room's doorway like the other shapes (Water.hlsl):
+	// the street's canal, running under the houses, showed in the Ratway's doorway over the steps
+	// down behind it. Its pass says which space the water belongs to.
+	struct BSWaterShader_SetupGeometry
+	{
+		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
+		{
+			globals::state->UpdateLightingShaderPermutation(pass);
+			func(shader, pass, renderFlags);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+}
+
 namespace EffectExtensions
 {
 	struct BSEffectShader_SetupGeometry
@@ -585,6 +601,10 @@ namespace PostProcessingExtensions
 	{
 		static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
 		{
+			// SeamlessSkyrim: the weather's rain and snow are masked at a merged doorway (Particle.hlsl):
+			// seen from indoors they fall only in the street merged beyond it, seen from the street not
+			// in the rooms merged behind their doors.
+			globals::state->UpdateLightingShaderPermutation(Pass);
 			func(This, Pass, RenderFlags);
 			if (globals::features::rainRefraction.loaded)
 				globals::features::rainRefraction.ModifyParticle();
@@ -1568,6 +1588,7 @@ namespace Hooks
 		logger::info("Installing SetupGeometry hooks");
 		stl::write_vfunc<0x6, LightingExtensions::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x6, EffectExtensions::BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
+		stl::write_vfunc<0x6, WaterExtensions::BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
 	stl::write_vfunc<0x6, UtilityExtensions::BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
 		stl::write_vfunc<0x6, SkyExtensions::BSSkyShader_SetupGeometry>(RE::VTABLE_BSSkyShader[0]);
 		// 0x4F5 decodes as a stray TEST, not a CALL, on 1.7.99 -- the two offsets are not interchangeable.

@@ -1167,6 +1167,20 @@ PS_OUTPUT main(PS_INPUT input)
 	PS_OUTPUT psout;
 
 	uint eyeIndex = Stereo::GetEyeIndexPS(input.HPosition, VPOSOffset);
+
+	// SeamlessSkyrim: masked at a merged room's doorway like the other shapes (SharedData::SeamlessDoorClips),
+	// by the water's own position: its depth is pushed (heightMult, HorizonFix), so SV_Position's isn't it.
+	if (SharedData::SeamlessParams.x > 0) {
+#		if defined(STENCIL)
+		const float3 seamlessPosition = input.WorldPosition.xyz;
+#		else
+		const float3 seamlessPosition = input.WPosition.xyz;
+#		endif
+		if (SharedData::SeamlessDoorClips(seamlessPosition, Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SeamlessRemote,
+				(Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessRoomShift) & 3))
+			discard;
+	}
+
 	float2 screenPosition = FrameBuffer::DynamicResolutionParams1.xy * (FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy);
 
 #		if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
