@@ -980,7 +980,6 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		cached->lights.clear();
 		cached->sources.clear();
 		cached->reach.clear();
-		auto& isl = globals::features::inverseSquareLighting;
 		// A merged room is seen only through its doorway (SeamlessDoorClips cuts it there): a light
 		// whose reach doesn't touch that space lights nothing seen, and is left out for the frame.
 		// Understone Keep has ~150 lights; a handful reach what its doorway shows.
@@ -992,7 +991,7 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		eastl::fixed_vector<Plane, 5, false> seen;
 		if (room >= 0 && room < State::kSeamlessRooms) {
 			const auto& door = globals::state->seamlessRooms[room];
-			const auto  eye = eyePositionCached;
+			const auto  eye = eyePositionCached[0];
 			if (door.enabled && !door.cameraInside && (door.center - eye).Dot(door.normal) > 0.0f) {
 				const auto through = [&](const RE::NiPoint3& a_point, RE::NiPoint3 a_normal) {
 					a_normal.Unitize();
@@ -1016,28 +1015,20 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 			auto* niLight = a_light ? a_light->light.get() : nullptr;
 			if (!niLight)
 				return;
-			auto& runtimeData = niLight->GetLightRuntimeData();
 
 			// Convert before testing the reach: inverse-square lights (most of a Lux interior) keep
-			// 1 in radius.x and get their real radius from the ISL conversion. Testing radius.x
+			// 1 in radius.x and get their real radius from the conversion. Testing radius.x
 			// dropped every one of them and left such interiors lit by their dim ambient alone.
-			LightData light{};
-			light.color = { runtimeData.diffuse.red, runtimeData.diffuse.green, runtimeData.diffuse.blue };
-			light.lightFlags = std::bit_cast<LightFlags>(runtimeData.ambient.red);
-			if (isl.loaded) {
-				isl.ProcessLight(light, a_light, niLight);
-			} else {
-				light.radius = runtimeData.radius.x;
-				light.fade = runtimeData.fade;
-			}
+			LightData light = ProcessLight(a_light, niLight);
 			if (light.lightFlags.any(LightFlags::Disabled))
 				return;
+			SetPointLightTypeFlags(light, a_light);
 			for (const auto& plane : seen) {
 				if (plane.normal.Dot(niLight->world.translate) + plane.offset < -(light.radius + kSlack))
 					return;
 			}
 			light.fade *= a_light->lodDimmer;
-			// Drop the shadow flag so the shader doesn't sample a shadow mask.
+			// Drop the shadow flag so the shader doesn't sample a shadow map.
 			light.lightFlags.reset(LightFlags::Shadow);
 			cached->lights.push_back(light);
 			cached->sources.emplace_back(a_light);
