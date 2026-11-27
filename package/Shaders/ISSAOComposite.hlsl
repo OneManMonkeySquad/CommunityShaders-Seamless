@@ -191,9 +191,16 @@ PS_OUTPUT main(PS_INPUT input)
 	// SeamlessSkyrim: the street merged into an interior, seen through the doorway, is fogged as
 	// outdoors. With the interior's fog (thousands of units deep and dark) the distant mountains
 	// were black. Its pixels are those the doorway mask would take away from the interior.
-	if (SharedData::SeamlessRemoteFogNear.w > 0 && isGeometryDepth) {
+	// A room merged into the street, seen from it: the street's fog up to its doorway, the room's
+	// beyond (SharedData::SeamlessRoomFog).
+	if ((SharedData::SeamlessRemoteFogNear.w > 0 || SharedData::SeamlessFrontFogNear.w > 0) && isGeometryDepth) {
 		float4 seamlessPosition = mul(FrameBuffer::CameraViewProjInverse[0], float4(2 * float2(input.TexCoord.x, -input.TexCoord.y + 1) - 1, nativeDepth, 1));
-		if (SharedData::SeamlessDoorClips(seamlessPosition.xyz / seamlessPosition.w, false)) {
+		float3 seamlessFogColor;
+		float seamlessFogAmount;
+		if (SharedData::SeamlessRoomFog(seamlessPosition.xyz / seamlessPosition.w, seamlessFogColor, seamlessFogAmount)) {
+			fogFactor = seamlessFogAmount;
+			fogColor = Color::Fog(seamlessFogColor);
+		} else if (SharedData::SeamlessRemoteFogNear.w > 0 && SharedData::SeamlessDoorClips(seamlessPosition.xyz / seamlessPosition.w, false)) {
 			const float4 remoteFog = SharedData::SeamlessRemoteFogParam;
 			fogFactor = min(remoteFog.w, pow(saturate(fogDistanceFactor * remoteFog.y - remoteFog.x), remoteFog.z));
 			fogColor = Color::Fog(lerp(SharedData::SeamlessRemoteFogNear.xyz, SharedData::SeamlessRemoteFogFar.xyz, fogFactor));

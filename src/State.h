@@ -736,6 +736,10 @@ public:
 		float4 SeamlessRemoteFogParam;         // the merged space's fog, as the engine's FogParam
 		float4 SeamlessRemoteFogNear;          // near colour, w: 1 when set
 		float4 SeamlessRemoteFogFar;           // far colour
+		float4 SeamlessRoomDaylight[4];        // by room: the street's light through the doorway (radiance, rgb)
+		float4 SeamlessFrontFogParam;          // the street's fog in front of the merged rooms' doorways, as the engine's FogParam
+		float4 SeamlessFrontFogNear;           // near colour, w: 1 when set
+		float4 SeamlessFrontFogFar;            // far colour
 	};
 	STATIC_ASSERT_ALIGNAS_16(SharedDataCB);
 	static_assert(offsetof(SharedDataCB, SeamlessDoorPlane) % 16 == 0);
@@ -784,7 +788,11 @@ public:
 		float       lighting[19]{};  // directional colour, towards the light, ambient 3x4 rows, light scale
 		bool        hasFog = false;
 		float       fog[10]{};  // near, far, power, most it covers, near colour, far colour
+		float       daylight[3]{};  // seen from the street: the street's light through the doorway (radiance, rgb)
 	} seamlessRooms[kSeamlessRooms];
+	// The street's fog in front of the doorways of rooms merged into it (SeamlessPortal_SetFrontFog).
+	bool  seamlessHasFrontFog = false;
+	float seamlessFrontFog[10]{};  // as SeamlessDoor::fog
 	// Room 0's doorway is a city gate (SeamlessPortal_SetGatePassage): the worldspace behind it is
 	// drawn by the portal pass, and the world's own shapes are masked through it only up to this far
 	// beyond its plane, where its far gate stands in the world; 0: not a gate.

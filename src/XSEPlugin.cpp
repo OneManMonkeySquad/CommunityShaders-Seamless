@@ -191,6 +191,32 @@ extern "C" DLLEXPORT void SeamlessPortal_SetMergedFog(const float* a_fog)
 	}
 }
 
+// The street's fog (as SeamlessPortal_SetMergedFog) for the air in front of the doorways of rooms
+// merged into it, seen from it; nullptr = none.
+extern "C" DLLEXPORT void SeamlessPortal_SetFrontFog(const float* a_fog)
+{
+	if (!globals::state) {
+		return;
+	}
+	globals::state->seamlessHasFrontFog = a_fog != nullptr;
+	if (a_fog) {
+		std::copy_n(a_fog, 10, globals::state->seamlessFrontFog);
+	}
+}
+
+// A room merged into the street, seen from it: the street's light coming in through its doorway,
+// the opening's radiance (rgb); nullptr = none.
+extern "C" DLLEXPORT void SeamlessPortal_SetMergedRoomDaylight(int a_room, const float* a_daylight)
+{
+	if (!globals::state || a_room < 0 || a_room >= State::kSeamlessRooms) {
+		return;
+	}
+	auto& door = globals::state->seamlessRooms[a_room];
+	for (int i = 0; i < 3; ++i) {
+		door.daylight[i] = a_daylight ? a_daylight[i] : 0.0f;
+	}
+}
+
 // SeamlessSkyrim walked the player out of a doorway: the skylighting probes around the street settle
 // in the next frames at once, as they would behind a loading screen.
 extern "C" DLLEXPORT void SeamlessPortal_SettleSkylighting()
