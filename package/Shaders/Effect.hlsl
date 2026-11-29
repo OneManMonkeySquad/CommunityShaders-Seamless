@@ -822,7 +822,7 @@ PS_OUTPUT main(PS_INPUT input)
 	// mist banks in front of the distant mountains black.
 	float3 seamlessFogColor;
 	float seamlessFogAmount;
-	if (SeamlessShapeRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, false, seamlessFogColor, seamlessFogAmount)) {
+	if (SeamlessShapeRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, false, SeamlessShapeRoom, seamlessFogColor, seamlessFogAmount)) {
 		fogColor = Color::Fog(seamlessFogColor);
 		fogFactor = Color::FogAlpha(seamlessFogAmount);
 	}
