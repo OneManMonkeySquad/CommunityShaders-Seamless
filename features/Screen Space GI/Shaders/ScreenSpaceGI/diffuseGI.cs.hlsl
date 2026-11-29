@@ -420,7 +420,7 @@ void CalculateGI(
 #	if defined(IBL)
 			[branch] if (SharedData::iblSettings.EnableIBL && SharedData::iblSettings.DALCMode < 2)
 				iblRatio = ImageBasedLighting::GetIBLRatio();
-			const bool seamlessStreet = SharedData::SeamlessStreetIBL() && SharedData::SeamlessDoorClips(worldPos, false);
+			const bool seamlessStreet = SharedData::SeamlessStreetIBL() && SharedData::SeamlessStreetPixel(worldPos);
 #	endif
 			float openWeight;
 			float3 openDirectionWeight;

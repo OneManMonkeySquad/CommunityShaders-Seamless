@@ -223,7 +223,7 @@ void SampleSSRTracedSpecular(uint2 pixCoord, out float3 specularRadiance, out fl
 		ssgiAo = IsSkinMask(MasksTexture[dispatchID.xy].xy) ? SampleSSGIAOSkin(dispatchID.xy) : SampleSSGIAO(dispatchID.xy);
 		// SeamlessSkyrim: a space merged in behind a door may keep its own ambient (Lighting.hlsl, seamlessOwnAmbient).
 		const bool replaceAmbient = SharedData::ssgiSettings.ReplaceAmbient != 0 &&
-		                            (SharedData::SeamlessStreetIBL() || !SharedData::SeamlessDoorClips(positionWS.xyz, false));
+		                            !SharedData::SeamlessOwnAmbientPixel(positionWS.xyz);
 		if (!replaceAmbient)
 			ssgiAo = pow(max(ssgiAo, EPSILON_DIVISION), SharedData::ssgiSettings.AOPower);
 		float3 linAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
@@ -245,7 +245,7 @@ void SampleSSRTracedSpecular(uint2 pixCoord, out float3 specularRadiance, out fl
 
 			// SeamlessSkyrim: the street merged into an interior, seen through the doorway, takes its
 			// ambient's colour from its own light (and the sky's IBL, as outdoors), not from the interior's.
-			const bool seamlessStreet = SharedData::SeamlessParams().w > 0 && depth < 1 && SharedData::SeamlessDoorClips(positionWS.xyz, false);
+			const bool seamlessStreet = depth < 1 && SharedData::SeamlessStreetPixel(positionWS.xyz);
 			const float3 seamlessStreetDALC = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normalWS, 0))) * SharedData::SeamlessRemoteDirDirection(0).w);
 
 #	if defined(IBL)

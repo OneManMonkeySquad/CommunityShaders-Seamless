@@ -74,7 +74,7 @@ float3 SampleSSGIILSkin(uint2 pixCoord)
 	// camera's space, and the street seen from inside the inn was lit by the inn's warm room.
 	float2 uv = float2(dispatchID.xy + 0.5) * SharedData::BufferDim.zw;
 	float4 positionWS = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1));
-	if (!SharedData::SeamlessStreetIBL() && SharedData::SeamlessDoorClips(positionWS.xyz / positionWS.w, false))
+	if (SharedData::SeamlessOwnAmbientPixel(positionWS.xyz / positionWS.w))
 		return;
 
 	float3 linAlbedo = ColorManagement::SceneToLinear(AlbedoTexture[dispatchID.xy] / Color::PBRLightingScale);

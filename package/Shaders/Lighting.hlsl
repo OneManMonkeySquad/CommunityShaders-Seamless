@@ -3126,7 +3126,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	// A room merged into the world isn't in the world's shadow maps. The street merged into an
 	// interior is, while the sun's shadows are on for it (SeamlessParams().w): those are its own.
-	if (seamlessRemote && SharedData::SeamlessParams().w <= 0) {
+	if (seamlessRemote && !SharedData::SeamlessStreetShape(seamlessRemote, seamlessRoom)) {
 		dirDetailedShadow = 1.0;
 		dirSoftShadow = 1.0;
 	}
@@ -3551,7 +3551,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (!(SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)) {
 			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -ambientNormal, input.WorldPosition.xyz);
 		}
-	} else if (seamlessRemote && SharedData::SeamlessStreetIBL()) {
+	} else if (SharedData::SeamlessStreetShape(seamlessRemote, seamlessRoom) && SharedData::SeamlessStreetIBL()) {
 		// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
 		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 	}
@@ -3564,7 +3564,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// merged into the street, or the street without IBL (it was lit as the inn's warm room).
 	// DeferredCompositeCS.hlsl and composite.cs.hlsl tell its pixels apart by their position; its eyes,
 	// drawn forward, don't take the GI's light from ForwardSSGITexture either.
-	const bool seamlessOwnAmbient = seamlessRemote && !SharedData::SeamlessStreetIBL();
+	const bool seamlessOwnAmbient = SharedData::SeamlessOwnAmbientShape(seamlessRemote, seamlessRoom);
 
 	bool forwardSSGIAmbient = false;
 #	if !defined(DEFERRED)
@@ -3857,7 +3857,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// uploaded in the working space.
 		float3 seamlessFogColor;
 		float seamlessFogAmount;
-		if (seamlessRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, true, seamlessFogColor, seamlessFogAmount)) {
+		if (seamlessRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, true, seamlessRoom, seamlessFogColor, seamlessFogAmount)) {
 			fogColor = seamlessFogColor;
 			fogFactor = seamlessFogAmount;
 		}
