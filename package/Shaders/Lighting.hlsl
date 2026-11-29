@@ -1412,7 +1412,7 @@ float3 SeamlessAmbientLighting(float3 normal, float3 position, bool inWorld, boo
 		ambient = Color::Ambient(max(0, ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normal, room))) * SharedData::SeamlessRemoteDirDirection(room).w));
 #	if defined(IBL)
 		// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
-		if (SharedData::SeamlessStreetIBL())
+		if (SharedData::SeamlessStreetShape(remote, room) && SharedData::SeamlessStreetIBL())
 			ambient = ImageBasedLighting::GetStreetDiffuseIBL(ambient, -normal);
 #	endif
 	} else {
@@ -3259,7 +3259,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	// A room merged into the world isn't in the world's shadow maps. The street merged into an
 	// interior is, while the sun's shadows are on for it (SeamlessParams().w): those are its own.
-	if (seamlessRemote && SharedData::SeamlessParams().w <= 0) {
+	if (seamlessRemote && !SharedData::SeamlessStreetShape(seamlessRemote, seamlessRoom)) {
 		dirDetailedShadow = 1.0;
 		dirSoftShadow = 1.0;
 	}
@@ -4040,7 +4040,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// uploaded in the working space.
 		float3 seamlessFogColor;
 		float seamlessFogAmount;
-		if (seamlessRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, true, seamlessFogColor, seamlessFogAmount)) {
+		if (seamlessRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, true, seamlessRoom, seamlessFogColor, seamlessFogAmount)) {
 			fogColor = seamlessFogColor;
 			fogFactor = seamlessFogAmount;
 		}
