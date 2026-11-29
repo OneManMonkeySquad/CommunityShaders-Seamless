@@ -3318,7 +3318,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 	// A room merged into the world isn't in the world's shadow maps. The street merged into an
 	// interior is, while the sun's shadows are on for it (SeamlessParams().w): those are its own.
-	if (seamlessRemote && SharedData::SeamlessParams().w <= 0) {
+	if (seamlessRemote && !SharedData::SeamlessStreetShape(seamlessRemote, seamlessRoom)) {
 		dirDetailedShadow = 1.0;
 		dirSoftShadow = 1.0;
 	}
@@ -3828,7 +3828,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 #		endif
 		}
-	} else if (seamlessRemote && SharedData::SeamlessStreetIBL()) {
+	} else if (SharedData::SeamlessStreetShape(seamlessRemote, seamlessRoom) && SharedData::SeamlessStreetIBL()) {
 		// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
 		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 	}
@@ -4132,7 +4132,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	// a few thousand units deep and dark, turned the distant mountains black.
 	float3 seamlessFogColor;
 	float seamlessFogAmount;
-	if (seamlessRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, true, seamlessFogColor, seamlessFogAmount)) {
+	if (seamlessRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, true, seamlessRoom, seamlessFogColor, seamlessFogAmount)) {
 		fogColor = Color::Fog(seamlessFogColor);
 		fogFactor = seamlessFogAmount;
 	}
