@@ -3757,9 +3757,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 	// SeamlessSkyrim's colours are the game's, as the engine's DirectionalAmbient.
 	float3 directionalAmbientColor = Color::Ambient(max(0, seamlessRemote ? SharedData::SeamlessRemoteAmbientFor(ambientNormal, seamlessRoom) * seamlessLightScale : mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
-	// SeamlessSkyrim: the light that comes through a merged doorway from its other side.
-	const float4 seamlessDoorwayLight = SharedData::SeamlessDoorwayLight(input.WorldPosition.xyz, ambientNormal, seamlessRemote, SeamlessShapeRemote, seamlessRoom);
-	directionalAmbientColor += Color::Ambient(seamlessDoorwayLight.rgb) * seamlessDoorwayLight.w;
 
 #	if defined(IBL)
 	if (ImageBasedLighting::UseForDraw()) {
@@ -3833,6 +3830,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 	}
 #	endif
+
+	// SeamlessSkyrim: the light that comes through a merged doorway from its other side. After IBL,
+	// which puts the sky's in place of the ambient: the room's light falling out onto the street was
+	// lost there.
+	const float4 seamlessDoorwayLight = SharedData::SeamlessDoorwayLight(input.WorldPosition.xyz, ambientNormal, seamlessRemote, SeamlessShapeRemote, seamlessRoom);
+	directionalAmbientColor += Color::Ambient(seamlessDoorwayLight.rgb) * seamlessDoorwayLight.w;
 
 #	if defined(SNOW_COVER) && !defined(MODELSPACENORMALS)
 	vertexColor.rgb = snowFactor + (1 - snowFactor) * vertexColor.rgb;
