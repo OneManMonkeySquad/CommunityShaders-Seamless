@@ -3667,9 +3667,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// The ambient is converted after the directional blend, where the engine's colours are converted
 	// before it: close, not equal, between the axes.
 	float3 directionalAmbientColor = Color::Ambient(max(0, seamlessRemote ? ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(ambientNormal, seamlessRoom))) * seamlessLightScale : mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
-	// SeamlessSkyrim: the light that comes through a merged doorway from its other side.
-	const float4 seamlessDoorwayLight = SharedData::SeamlessDoorwayLight(input.WorldPosition.xyz, ambientNormal, seamlessRemote, SeamlessShapeRemote, seamlessRoom);
-	directionalAmbientColor += Color::Ambient(seamlessDoorwayLight.rgb) * seamlessDoorwayLight.w;
 
 #	if defined(IBL)
 	// In the world eyes take the same ambient as the skin around them, or they glow or go dark against it.
@@ -3739,6 +3736,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 	}
 #	endif
+
+	// SeamlessSkyrim: the light that comes through a merged doorway from its other side. After IBL,
+	// which puts the sky's in place of the ambient: the room's light falling out onto the street was
+	// lost there.
+	const float4 seamlessDoorwayLight = SharedData::SeamlessDoorwayLight(input.WorldPosition.xyz, ambientNormal, seamlessRemote, SeamlessShapeRemote, seamlessRoom);
+	directionalAmbientColor += Color::Ambient(seamlessDoorwayLight.rgb) * seamlessDoorwayLight.w;
 
 	float ambientKept = 1.0;
 #	if !defined(DEFERRED)
