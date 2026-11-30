@@ -31,7 +31,7 @@ public:
 	/** @brief SeamlessSkyrim: the last outdoor IBL, row 0 envIBLTexture's, row 1 skyIBLTexture's, for the
 	 *  street merged into an interior; bound at kOutdoorIBLSlot (IBL.hlsli OutdoorIBLTexture). */
 	Texture2D* outdoorIBLTexture = nullptr;
-	static constexpr UINT kOutdoorIBLSlot = 75;
+	static constexpr UINT kOutdoorIBLSlot = 47;
 	ID3D11ComputeShader* diffuseIBLCS = nullptr;
 	ID3D11ComputeShader* auroraIBLCS = nullptr;
 
