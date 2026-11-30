@@ -33,8 +33,8 @@ float4 SeamlessRemoteDirDirection(uint room) { return SeamlessData[17 + room]; }
 float4 SeamlessRemoteAmbient(uint row) { return SeamlessData[21 + row]; }         // three rows of the 3x4 directional ambient matrix per room
 float4 SeamlessPortalClip() { return SeamlessData[33]; }                         // portal pass: world plane (xyz unit normal, w offset), kept where dot(P, n) >= w; 0 = off
 // Rooms merged into the street, seen from it: the street's light coming in through the doorway, as
-// the opening's radiance (rgb; 0 with the camera close to the doorway, where the room looks as it
-// does from inside).
+// the radiance of an opening the doorway's size (rgb; 0 with the camera close to the doorway, where
+// the room looks as it does from inside), w how far out from the doorway that opening stands.
 float4 SeamlessRoomDaylight(uint room) { return SeamlessData[34 + room]; }
 // The air of the camera's space (the street's, or the interior's), for the air between the camera
 // and a merged room's doorway; as SeamlessRemoteFog*.
@@ -42,8 +42,8 @@ float4 SeamlessFrontFogParam() { return SeamlessData[38]; }
 float4 SeamlessFrontFogNear() { return SeamlessData[39]; }
 float4 SeamlessFrontFogFar() { return SeamlessData[40]; }
 // A room merged into the interior the player is in (or the street, room 0): its light coming out
-// through its doorway into the player's space, as the opening's radiance (rgb). The merged room
-// takes the player's space's in through SeamlessRoomDaylight(room) the same way.
+// through its doorway into the player's space, as SeamlessRoomDaylight. The merged room takes the
+// player's space's in through SeamlessRoomDaylight(room) the same way.
 float4 SeamlessHostDaylight(uint room) { return SeamlessData[41 + room]; }
 // Distance fog of each merged space (the street merged into an interior as outdoors, a room its
 // cell's own): as the engine's FogParam (x near / (far - near), y 1 / (far - near), z power, w most
@@ -241,10 +241,13 @@ bool SeamlessRoomFog(float3 positionCameraRelative, out float3 color, out float 
 
 // SeamlessSkyrim: how much of a point's view of its surroundings a merged room's doorway takes
 // up, cosine-weighted (the whole hemisphere is 1): the form factor of a rectangle, exact for a
-// diffuse surface, without anything in the room standing in the way.
-float SeamlessDoorwayView(float3 positionCameraRelative, float3 normal, uint room)
+// diffuse surface, without anything in the room standing in the way. offset: the rectangle stands
+// this far along the door's normal from the doorway (negative: against it), the side the light
+// comes from. In the doorway itself, the street's light fell off within a step of the threshold, a
+// bright patch on the floor against a dark room at night.
+float SeamlessDoorwayView(float3 positionCameraRelative, float3 normal, uint room, float offset)
 {
-	float3 center = SeamlessDoorCenter(room).xyz - SEAMLESS_CAMERA_POS_ADJUST.xyz - positionCameraRelative;
+	float3 center = SeamlessDoorCenter(room).xyz - SEAMLESS_CAMERA_POS_ADJUST.xyz - positionCameraRelative + SeamlessDoorPlane(room).xyz * offset;
 	float3 right = SeamlessDoorRight(room).xyz * SeamlessDoorCenter(room).w;
 	float3 up = float3(0, 0, SeamlessDoorRight(room).w);
 	float3 corners[4] = { normalize(center - right - up), normalize(center + right - up), normalize(center + right + up), normalize(center - right + up) };
@@ -295,7 +298,7 @@ bool SeamlessMasks(float4 svPosition, float3 worldPosition, bool mainView, uint 
 float4 SeamlessDoorwayLight(float3 positionCameraRelative, float3 normal, bool remoteLit, bool remoteShape, uint room)
 {
 	if (remoteLit && any(SeamlessRoomDaylight(room).rgb > 0))
-		return float4(SeamlessRoomDaylight(room).rgb, SeamlessDoorwayView(positionCameraRelative, normal, room));
+		return float4(SeamlessRoomDaylight(room).rgb, SeamlessDoorwayView(positionCameraRelative, normal, room, -SeamlessRoomDaylight(room).w));
 	if (remoteShape)
 		return 0;
 	// Several doorways as one: their mean radiance, weighted by how much of the view each takes, and
@@ -305,7 +308,7 @@ float4 SeamlessDoorwayLight(float3 positionCameraRelative, float3 normal, bool r
 	[unroll] for (uint i = 0; i < 4; ++i)
 	{
 		if (SeamlessDoorPlane(i).w > 0 && any(SeamlessHostDaylight(i).rgb > 0)) {
-			float w = SeamlessDoorwayView(positionCameraRelative, normal, i);
+			float w = SeamlessDoorwayView(positionCameraRelative, normal, i, SeamlessHostDaylight(i).w);
 			light += SeamlessHostDaylight(i).rgb * w;
 			view += w;
 		}
