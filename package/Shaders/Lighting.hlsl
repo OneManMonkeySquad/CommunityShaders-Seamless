@@ -2681,6 +2681,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	// SeamlessSkyrim: the light that comes through a merged doorway from its other side. After IBL,
+	// which puts the sky's in place of the ambient: the room's light falling out onto the street was
+	// lost there.
+	const float4 seamlessDoorwayLight = SharedData::SeamlessDoorwayLight(input.WorldPosition.xyz, ambientNormal, seamlessRemote, SeamlessShapeRemote, seamlessRoom);
+	directionalAmbientColor += Color::Ambient(seamlessDoorwayLight.rgb) * seamlessDoorwayLight.w;
+
 	float3 reflectionDiffuseColor = diffuseColor + directionalAmbientColor;
 
 #	if defined(TRUE_PBR) && defined(LOD_LAND_BLEND) && !defined(DEFERRED)
@@ -2688,12 +2694,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	float2 screenMotionVector = MotionBlur::GetSSMotionVector(input.WorldPosition, input.PreviousWorldPosition);
-
-	// SeamlessSkyrim: the light that comes through a merged doorway from its other side. After IBL,
-	// which puts the sky's in place of the ambient: the room's light falling out onto the street was
-	// lost there.
-	const float4 seamlessDoorwayLight = SharedData::SeamlessDoorwayLight(input.WorldPosition.xyz, ambientNormal, seamlessRemote, SeamlessShapeRemote, seamlessRoom);
-	directionalAmbientColor += Color::Ambient(seamlessDoorwayLight.rgb) * seamlessDoorwayLight.w;
 
 #	if defined(WETNESS_EFFECTS)
 #		if !(defined(FACEGEN) || defined(FACEGEN_RGB_TINT) || defined(EYE)) || defined(TREE_ANIM)
