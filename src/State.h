@@ -440,9 +440,9 @@ public:
 		IsGalaxyLayer = 1 << 25,
 		// SeamlessSkyrim: the tag its plugin gives the shape being drawn (SeamlessPortal_ShapeTag), in
 		// five bits this fork leaves free; Permutation::ExtraFlags::SeamlessShift in the shaders.
-		SeamlessTag = 31 << 24,
+		SeamlessTag = 31 << 26,
 	};
-	static constexpr uint32_t kSeamlessTagShift = 24;
+	static constexpr uint32_t kSeamlessTagShift = 26;
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
 	enum class ExtraFeatureDescriptors : uint32_t

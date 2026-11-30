@@ -96,7 +96,7 @@ namespace Permutation
 		static const uint IsSecunda = (1 << 23);
 		static const uint IsStarField = (1 << 24);
 		static const uint IsGalaxyLayer = (1 << 25);
-		static const uint SeamlessShift = 24;  // SeamlessSkyrim: bits 24-28, the shape's tag (Common/Seamless.hlsli)
+		static const uint SeamlessShift = 26;  // SeamlessSkyrim: bits 26-30, the shape's tag (Common/Seamless.hlsli)
 	}
 
 	namespace ExtraFeatureFlags

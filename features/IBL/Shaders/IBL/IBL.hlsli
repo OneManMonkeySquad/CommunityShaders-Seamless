@@ -19,7 +19,9 @@ namespace ImageBasedLighting
 	TextureCube<float4> StaticSpecularIBLTexture : register(t79);
 #endif
 	// SeamlessSkyrim: the last outdoor IBL, row 0 EnvIBLTexture's, row 1 SkyIBLTexture's (IBL::outdoorIBLTexture).
-	Texture2D<sh2> OutdoorIBLTexture : register(t75);
+	// Not t75, the eyes' forward GI (Lighting.hlsl ForwardSSGITexture); t47 is otherwise read only by
+	// Physical Sky's volumetrics compute shader, which binds its own there.
+	Texture2D<sh2> OutdoorIBLTexture : register(t47);
 
 	// ============================================================================
 	// Low-level SH sampling (raw, no user settings applied)
