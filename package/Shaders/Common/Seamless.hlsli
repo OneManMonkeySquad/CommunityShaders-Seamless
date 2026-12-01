@@ -258,6 +258,13 @@ bool SeamlessRoomFog(float3 positionCameraRelative, out float3 color, out float 
 	// The street merged into an interior is fogged as outdoors all the way (SeamlessRemoteFog).
 	if (room < 0 || (room == 0 && SeamlessParams().w > 0))
 		return false;
+	// Through a city gate, past where the portal pass draws, the world is its own again
+	// (SeamlessSeenRoom) and fogged as the frame. Fogged as a room by the air up to the gate only,
+	// the mountains through Whiterun's gate stood clear of the haze once a room had been merged
+	// beside it.
+	if (room == 0 && SeamlessParams().y > 0 &&
+		dot(positionCameraRelative - (SeamlessDoorCenter(0).xyz - SEAMLESS_CAMERA_POS_ADJUST.xyz), SeamlessDoorPlane(0).xyz) > SeamlessParams().y)
+		return false;
 	float distance = length(positionCameraRelative);
 	float front = SeamlessFogAmount(SeamlessFrontFogParam(), distance * along);
 	float3 frontColor = lerp(SeamlessFrontFogNear().xyz, SeamlessFrontFogFar().xyz, front);
