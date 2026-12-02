@@ -2,6 +2,7 @@
 #include "../I18n/I18n.h"
 #include "RE/B/BSVolumetricLightingRenderData.h"
 
+#include "InteriorSun.h"
 #include "Utils/Game.h"
 
 #define I18N_KEY_PREFIX "feature.sky_sync."
@@ -213,7 +214,9 @@ void SkySync::DisableOnConflict(std::string_view conflictName)
 
 void SkySync::OnSkyUpdateColors(RE::Sky* sky)
 {
-	if (!settings.Enabled || !sky)
+	// The street shown in an interior (SeamlessSkyrim) takes the dim through SeamlessStreetSunlight;
+	// the interior's sky keeps its colours
+	if (!settings.Enabled || !sky || seamlessStreet)
 		return;
 
 	if (settings.DimSunlightUnderHorizon && currentDim > 0.0f && currentDim < 1.0f) {
@@ -259,6 +262,8 @@ void SkySync::PreparePendingTransitions()
 
 bool SkySync::Update(const RE::Sky* sky)
 {
+	running = false;
+	seamlessStreet = false;
 	if (!settings.Enabled) {
 		currentDim = 1.0f;
 		const bool transitionCompleted = immediateTransitionReady;
@@ -295,10 +300,16 @@ bool SkySync::Update(const RE::Sky* sky)
 	}
 
 	// Exterior worldspaces always run; interior cells require the sunlight-shadows flag.
-	if (cell && cell->IsInteriorCell() && !cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows))) {
+	// SeamlessSkyrim: an interior with the street shown in it (Interior Sun's seamlessSun) runs as far
+	// as the dim, for the street's sunlight (SeamlessStreetSunlight). Stopped indoors, the street seen
+	// from a room at dusk had the weather's full sunset light while outside it was dimmed.
+	const bool unlitInterior = cell && cell->IsInteriorCell() && !cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows));
+	seamlessStreet = unlitInterior && globals::features::interiorSun.seamlessSun;
+	if (unlitInterior && !seamlessStreet) {
 		currentDim = 1.0f;
 		return false;
 	}
+	running = true;
 
 	// Compute dim once per frame - used by OnSkyUpdateColors (if option on) and ShadowFader (always)
 	if (sky->currentClimate) {
@@ -345,6 +356,10 @@ bool SkySync::Update(const RE::Sky* sky)
 		sunRising = false;
 		sunBelowHorizon = false;
 	}
+
+	// The sky's sun and the interior's light are left alone
+	if (seamlessStreet)
+		return false;
 
 	RE::NiPoint3 directions[3] = {};
 	float intensities[3] = {};
@@ -407,6 +422,16 @@ bool SkySync::OutdoorSunDirection(const float a_hour, const RE::NiPoint3& a_vani
 		ShadowFader::SetElevation(dir, DirectX::XMConvertToRadians(settings.MinShadowElevation));
 	ShadowFader::ClampDirection(dir);
 	o_towardSun = dir;
+	return true;
+}
+
+bool SkySync::SeamlessStreetSunlight(RE::NiColor& io_sunlight) const
+{
+	if (!loaded || !running)
+		return false;
+	// As OnSkyUpdateColors dims it outdoors
+	if (settings.DimSunlightUnderHorizon && currentDim > 0.0f && currentDim < 1.0f)
+		io_sunlight = io_sunlight * currentDim;
 	return true;
 }
 

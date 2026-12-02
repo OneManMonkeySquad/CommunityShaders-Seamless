@@ -127,6 +127,20 @@ extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const
 	return true;
 }
 
+// The sunlight colour on the street shown in an interior (3 floats), from the weather's as vanilla
+// blends it at this hour, as Sky Sync dims it outdoors. a_altitude: the street's height above its
+// water level, unused here. False: Sky Sync doesn't run for the street, and io_sunlight is left.
+extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlight(float, float* io_sunlight)
+{
+	RE::NiColor sunlight{ io_sunlight[0], io_sunlight[1], io_sunlight[2] };
+	if (!globals::features::skySync.SeamlessStreetSunlight(sunlight))
+		return false;
+	io_sunlight[0] = sunlight.red;
+	io_sunlight[1] = sunlight.green;
+	io_sunlight[2] = sunlight.blue;
+	return true;
+}
+
 // What SeamlessSkyrim sends for the shaders, copied into the shared data as it is (Common/Seamless.hlsli
 // lays it out): a_view 0 for the world's passes, 1 for the next portal passes. a_count float4s.
 extern "C" DLLEXPORT void SeamlessPortal_SetShaderData(int a_view, const float* a_data, int a_count)

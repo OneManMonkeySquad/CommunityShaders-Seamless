@@ -85,6 +85,14 @@ public:
 	 */
 	bool OutdoorSunDirection(float a_hour, const RE::NiPoint3& a_vanillaSunPosition, RE::NiPoint3& o_towardSun) const;
 
+	/**
+	 * @brief SeamlessSkyrim: the sunlight on the street shown in an interior (or the one the player
+	 * stands in), as Sky Sync dims it outdoors under the horizon.
+	 * @param io_sunlight In: the weather's sunlight colour at this hour, as vanilla blends it. Out: Sky Sync's.
+	 * @return False when Sky Sync doesn't run (off, or indoors without the street): io_sunlight is left.
+	 */
+	bool SeamlessStreetSunlight(RE::NiColor& io_sunlight) const;
+
 private:
 	enum class CellFlagExt : uint16_t
 	{
@@ -168,6 +176,8 @@ private:
 
 	float4 colors[3] = {};
 	float currentDim = 1.0f;
+	bool running = false;         // the last Update ran (outdoors, a lit interior or seamlessStreet)
+	bool seamlessStreet = false;  // the last Update ran for the street shown in an interior, steering nothing
 	bool sunSetting = false;
 	bool sunRising = false;
 	bool sunBelowHorizon = false;
