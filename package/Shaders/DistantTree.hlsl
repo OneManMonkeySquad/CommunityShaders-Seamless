@@ -236,6 +236,15 @@ void ApplyReflectionExponentialHeightFog(inout float3 color, float3 positionWS, 
 }
 #	endif
 
+// SeamlessSkyrim: with the street merged into an interior, every distant tree drawn is the street's
+// (an interior has no LOD of its own), so it is lit by the street's sun and ambient as the street's
+// other shapes are (Lighting.hlsl). Lit by the interior's, the forest behind a stable's doorway was
+// black.
+bool SeamlessStreetTrees()
+{
+	return SharedData::SeamlessParams().w > 0 && SharedData::SeamlessRemoteDirColor(0).w > 0;
+}
+
 PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 {
 	PS_OUTPUT psout;
@@ -285,12 +294,20 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 #		endif
 	float3 normal = -normalize(cross(ddx, ddy));
 
-	float3 directionalAmbientColor = max(0, Color::Ambient(SharedData::GetAmbient(normal)));
+	const bool seamlessStreet = SeamlessStreetTrees();
+	float3 directionalAmbientColor = max(0, Color::Ambient(seamlessStreet ? SharedData::SeamlessRemoteAmbientFor(normal, 0) * SharedData::SeamlessRemoteDirDirection(0).w : SharedData::GetAmbient(normal)));
 #		if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	if (seamlessStreet) {
+		if (SharedData::SeamlessStreetIBL())
+			directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal);
+	} else if (SharedData::iblSettings.EnableIBL) {
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
 	}
 #		endif
+	// The street's colour is the game's, as the engine's before Linear Lighting converts it.
+	float llDirLightMult = (SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear) ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
+	float3 dirLightColor = seamlessStreet ? Color::DirectionalLight(SharedData::SeamlessRemoteDirColor(0).xyz) :
+	                                        Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
 
 #		if defined(DEFERRED)
 #			if defined(TREE_WIND)
@@ -304,8 +321,7 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 		dirShadow *= lerp(1.0, ScreenSpaceShadows::GetScreenSpaceShadow(input.Position.xyz, 0.0.xx, 0.0, eyeIndex), ScreenSpaceShadowStrength);
 #			endif
 
-	float llDirLightMult = (SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear) ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
-	float3 diffuseColor = Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * dirShadow * 0.5 * llDirLightMult * Color::VanillaNormalization();
+	float3 diffuseColor = dirLightColor * dirShadow * 0.5 * Color::VanillaNormalization();
 
 #			if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
@@ -341,8 +357,7 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 	float dirShadow = ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, true, sampleDistantShadow);
 #			endif
 
-	float llDirLightMult = (SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear) ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
-	float3 diffuseColor = Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * dirShadow * 0.5 * llDirLightMult * Color::VanillaNormalization();
+	float3 diffuseColor = dirLightColor * dirShadow * 0.5 * Color::VanillaNormalization();
 
 #			if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
