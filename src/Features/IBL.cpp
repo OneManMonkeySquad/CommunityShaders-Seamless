@@ -247,6 +247,9 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		}
 	}
 
+	if (seamlessHold && !computedOutdoors)
+		data.EnableIBL = 0;
+
 	return data;
 }
 
@@ -298,12 +301,35 @@ void IBL::ReflectionsPrepass()
 
 void IBL::Prepass()
 {
+	// SeamlessSkyrim: on walking out of an interior the environment cubemap (and the engine's
+	// reflections cubemap) still hold the interior: the street and the player's weapon were dark for
+	// a few frames, and the street changed from how it looked through the doorway. It keeps the
+	// light it had there until the environment cubemap has been captured outdoors twice (at most 60
+	// frames): the IBL of the last time outdoors, or none after loading a game indoors
+	// (GetCommonBufferData).
+	{
+		const bool interior = Util::IsInterior();
+		if (seamlessSpaceChanged.exchange(false)) {
+			seamlessHold = lastPrepassInterior && !interior;
+			seamlessHoldFrames = 0;
+		}
+		lastPrepassInterior = interior;
+		constexpr uint kMaxHoldFrames = 60;
+		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames || globals::features::dynamicCubemaps.capturesSinceReset >= 2))
+			seamlessHold = false;
+	}
+
 	if (IsDisabledForCurrentScene()) {
 		// SeamlessSkyrim: the merged street still reads them. Bound only in ReflectionsPrepass, which
 		// runs when a reflection cubemap is drawn, they were unbound for the main view indoors.
 		if (SeamlessStreetIBL()) {
 			BindForPortal(true);
 		}
+		return;
+	}
+
+	if (seamlessHold) {
+		BindForPortal(true);
 		return;
 	}
 

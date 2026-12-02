@@ -307,6 +307,8 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	}
 
 	if (resetCapture[index]) {
+		if (index == 0)
+			capturesSinceReset = 0;
 		float clearColor[4]{ 0, 0, 0, 0 };
 		context->ClearUnorderedAccessViewFloat(uavs[0], clearColor);
 		context->ClearUnorderedAccessViewFloat(uavs[1], clearColor);
@@ -588,6 +590,7 @@ void DynamicCubemaps::UpdateCubemap()
 	case NextTask::kIrradianceBBAndBC6H:
 		Irradiance(false, kIrradianceSplitB, MIPLEVELS, /*doSetup=*/false);
 		CompressToBC6H(false);
+		++capturesSinceReset;
 		nextTask = activeReflections ? NextTask::kCaptureInferAndIrradianceA2 : NextTask::kCaptureInferAndIrradianceA;
 		break;
 

@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/SkySync.h"
@@ -159,6 +160,16 @@ extern "C" DLLEXPORT void SeamlessPortal_SettleSkylighting()
 extern "C" DLLEXPORT void SeamlessPortal_CameraCut()
 {
 	FidelityFX::seamlessCameraCut = true;
+}
+
+// SeamlessSkyrim carried the player into another space without a loading screen (called after the
+// teleport, before the first frame there): what a loading screen's close resets is reset, and IBL
+// holds the street's on walking out of an interior.
+extern "C" DLLEXPORT void SeamlessPortal_SpaceChanged()
+{
+	globals::features::dynamicCubemaps.resetCapture[0] = true;
+	globals::features::dynamicCubemaps.resetCapture[1] = true;
+	globals::features::ibl.seamlessSpaceChanged = true;
 }
 
 extern "C" DLLEXPORT void SeamlessPortal_EndPass()

@@ -88,6 +88,9 @@ public:
 	bool fakeReflections = false;
 
 	bool resetCapture[2] = { true, true };
+	// SeamlessSkyrim: full capture cycles of the environment cubemap since its capture was last reset
+	// (IBL waits for them after a walk out).
+	uint capturesSinceReset = 0;
 	bool recompileFlag = false;
 	float previousHoursPassed = 0.0f;
 
