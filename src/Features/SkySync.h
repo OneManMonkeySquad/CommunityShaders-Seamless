@@ -131,6 +131,16 @@ public:
 	 */
 	bool OutdoorSunDirection(float a_hour, const RE::NiPoint3& a_vanillaSunPosition, RE::NiPoint3& o_towardSun) const;
 
+	/**
+	 * @brief SeamlessSkyrim: the sunlight on the street shown in an interior (or the one the player
+	 * stands in), as Sky Sync makes it outdoors (dimmed under the horizon, the moons' night colour,
+	 * the caster fades), from vanilla's.
+	 * @param a_altitude The street's height above its water level, for the next update's horizon dip.
+	 * @param io_sunlight In: the weather's sunlight colour at this hour, as vanilla blends it. Out: Sky Sync's.
+	 * @return False when Sky Sync doesn't run (off, or indoors without the street): io_sunlight is left.
+	 */
+	bool SeamlessStreetSunlight(float a_altitude, RE::NiColor& io_sunlight);
+
 private:
 	enum class CellFlagExt : uint16_t
 	{
@@ -217,6 +227,8 @@ private:
 	RE::TESWorldSpace* currentCellWorldspace = nullptr;
 	bool worldspaceDisabled = false;  // currentCellWorldspace is in DisabledWorldspaces
 	bool active = false;              // the last Update steered the light, so the colour hooks may apply its state
+	bool seamlessStreet = false;      // the last Update ran for the street shown in an interior, steering nothing
+	float seamlessStreetAltitude = 0.0f;
 	float sunAngle = 90.0f;
 	float currentSkyRotation = D3D11_FLOAT32_MAX;
 	bool skyRotationApplied = false;  // survives the game-load cache reset until the root is restored
@@ -278,6 +290,9 @@ private:
 	/** @brief Hours at which the active sun path crosses the horizon, as { sunrise, sunset }. */
 	std::pair<float, float> GetSunHorizonHours(const RE::TESClimate::Timing& timing) const;
 
+	/** @brief The current and last weathers' night colours, weighted by the weather transition only. */
+	static RE::Sky::COLOR_BLEND NightBlend(const RE::Sky* sky, RE::TESWeather::ColorType type);
+
 	/** @brief The lightning flash Sky::UpdateColors adds to the directional light, 0 during weather transitions as in vanilla. */
 	static float GetDirectionalFlash(const RE::Sky* sky);
 
@@ -291,6 +306,8 @@ private:
 
 	/** @brief Fades the sun disc and glare in from the effective horizon, replacing Sun::Update's clock-based fade that runs on well after sunrise. */
 	static void FadeSunAtHorizon(const RE::Sky* sky, float sunHeight);
+	/** @brief The sun disc's alpha FadeSunAtHorizon gives it. */
+	static float SunDiscFade(float sunHeight);
 
 	void ProcessMoon(const RE::Sky* sky, Caster type, RE::NiPoint3 dirs[], float intensities[]);
 
@@ -314,5 +331,5 @@ private:
 	// Horizon-dip altitude correction: the sun and moons sit lower the higher the player stands above the water level.
 	static constexpr float RenderDistance = 325000.0f;
 	static RE::NiPoint3 GetApparentDirection(const RE::NiPoint3& dir, float altitude);
-	static float GetPlayerAltitude();
+	float GetPlayerAltitude() const;
 };
