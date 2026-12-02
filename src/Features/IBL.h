@@ -107,6 +107,9 @@ public:
 
 	/** @brief SeamlessSkyrim: outdoorIBLTexture was filled at least once. */
 	bool computedOutdoors = false;
+	/** @brief SeamlessSkyrim: the player was carried into another space without a loading screen
+	 *  (SeamlessPortal_SpaceChanged); consumed by the next Prepass. */
+	std::atomic<bool> seamlessSpaceChanged = false;
 
 	/** @brief Builds the GPU constant-buffer data, forcing EnableIBL off when IsDisabledForCurrentScene(). */
 	PerFrame GetCommonBufferData() const;
@@ -130,6 +133,11 @@ private:
 	std::array<uint, 2> captureColorSpace{};
 	UINT clearedFaces = 0;
 	UINT validFaces = 0;
+	// SeamlessSkyrim: walked out of an interior, the street keeps the IBL it was lit with from
+	// inside (outdoorIBLTexture) until the cubemaps it is worked out from show the outdoors.
+	bool lastPrepassInterior = false;
+	bool seamlessHold = false;
+	uint seamlessHoldFrames = 0;
 	bool capturingRadiance = false;
 	bool captureFailed = false;
 	bool captureTargetBound = false;

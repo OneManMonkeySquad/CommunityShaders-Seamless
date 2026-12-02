@@ -283,6 +283,8 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	updateData.CaptureIndex = index;
 	updateData.CaptureDeltaTime = std::max(0.0f, globals::state->timer - previousCaptureTime[index]);
 	updateData.ResetCapture = resetCapture[index];
+	if (resetCapture[index] && index == 0)
+		capturesSinceReset = 0;
 	previousCaptureTime[index] = globals::state->timer;
 	resetCapture[index] = false;
 
@@ -594,8 +596,10 @@ void DynamicCubemaps::UpdateCubemap()
 		break;
 
 	case NextTask::kIrradianceBBAndBC6H:
-		if (Irradiance(false, kIrradianceSplitB, MIPLEVELS, /*doSetup=*/false) && CompressToBC6H(false))
+		if (Irradiance(false, kIrradianceSplitB, MIPLEVELS, /*doSetup=*/false) && CompressToBC6H(false)) {
+			++capturesSinceReset;
 			nextTask = activeReflections ? NextTask::kCaptureInferAndIrradianceA2 : NextTask::kCaptureInferAndIrradianceA;
+		}
 		break;
 
 	case NextTask::kCaptureInferAndIrradianceA2:

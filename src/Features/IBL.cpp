@@ -255,6 +255,9 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 	}
 #endif
 
+	if (seamlessHold && !computedOutdoors)
+		data.EnableIBL = 0;
+
 	const bool useStatic = settings.UseStaticIBL && !globals::state->inWorld && !globals::state->activeReflections;
 	if (!useStatic && !dynamicIBLValid)
 		data.EnableIBL = 0;
@@ -499,6 +502,26 @@ void IBL::Prepass()
 {
 	auto context = globals::d3d::context;
 
+	// SeamlessSkyrim: on walking out of an interior both cubemaps still hold the interior (the
+	// environment's, and the reflections' radiance, captured only outdoors): the street and the
+	// player's weapon were dark for a few frames, and the street changed from how it looked through
+	// the doorway. It keeps the light it had there until the environment cubemap has been captured
+	// outdoors twice and the reflections' six faces once (at most a second): the IBL of the last time
+	// outdoors, or none after loading a game indoors (GetCommonBufferData).
+	{
+		const bool interior = Util::IsInterior();
+		if (seamlessSpaceChanged.exchange(false)) {
+			validFaces = 0;
+			seamlessHold = lastPrepassInterior && !interior;
+			seamlessHoldFrames = 0;
+		}
+		lastPrepassInterior = interior;
+		constexpr uint kMaxHoldFrames = 60;
+		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames ||
+								(globals::features::dynamicCubemaps.capturesSinceReset >= 2 && validFaces == kAllCubeFaces)))
+			seamlessHold = false;
+	}
+
 	// SeamlessSkyrim: bound also where IBL is off for the scene (indoors): the street merged into an
 	// interior is lit with the IBL it has outdoors (SeamlessStreetIBL).
 	{
@@ -508,6 +531,16 @@ void IBL::Prepass()
 
 	if (IsDisabledForCurrentScene())
 		return;
+
+	if (seamlessHold && computedOutdoors) {
+		const D3D11_BOX env{ 0, 0, 0, 3, 1, 1 };
+		const D3D11_BOX sky{ 0, 1, 0, 3, 2, 1 };
+		context->CopySubresourceRegion(envIBLTexture->resource.get(), 0, 0, 0, 0, outdoorIBLTexture->resource.get(), 0, &env);
+		context->CopySubresourceRegion(skyIBLTexture->resource.get(), 0, 0, 0, 0, outdoorIBLTexture->resource.get(), 0, &sky);
+		ID3D11ShaderResourceView* views[2]{ envIBLTexture->srv.get(), skyIBLTexture->srv.get() };
+		context->PSSetShaderResources(76, 2, views);
+		return;
+	}
 
 	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
 
@@ -582,7 +615,8 @@ void IBL::Prepass()
 
 	// SeamlessSkyrim: kept for the street merged into an interior, while the interior's shapes take
 	// the interior's from the textures above.
-	if (dynamicIBLValid && !Util::IsInterior()) {
+	// Not while held: until then the cubemaps hold the interior.
+	if (dynamicIBLValid && !Util::IsInterior() && !seamlessHold) {
 		context->CopySubresourceRegion(outdoorIBLTexture->resource.get(), 0, 0, 0, 0, envIBLTexture->resource.get(), 0, nullptr);
 		context->CopySubresourceRegion(outdoorIBLTexture->resource.get(), 0, 0, 1, 0, skyIBLTexture->resource.get(), 0, nullptr);
 		computedOutdoors = true;
