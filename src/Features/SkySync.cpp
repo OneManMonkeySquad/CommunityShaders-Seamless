@@ -2,6 +2,7 @@
 #include "../I18n/I18n.h"
 #include "RE/B/BSVolumetricLightingRenderData.h"
 
+#include "InteriorSun.h"
 #include "LinearLighting.h"
 #include "Utils/Climate.h"
 #include "Utils/ColorSpace.h"
@@ -241,16 +242,10 @@ void SkySync::ApplyMoonlightColors(RE::Sky* sky)
 		sky->extLightingOverride || sky->currentRoom || sky->previousRoom)
 		return;
 
-	// Vanilla blends sunset into night on the climate's colour timings, which outlast the sun, so drop the time blend
 	const float currentWeight = sky->currentWeatherPct;
 	const float lastWeight = sky->lastWeather ? 1.0f - currentWeight : 0.0f;
 
-	auto nightBlend = [&](RE::TESWeather::ColorType type) {
-		auto nightColor = [type](const RE::TESWeather* weather) {
-			return weather ? weather->colorData[type][RE::TESWeather::ColorTime::kNight] : RE::Color{};
-		};
-		return RE::Sky::COLOR_BLEND{ { nightColor(sky->currentWeather), {}, nightColor(sky->lastWeather), {} }, { currentWeight, 0.0f, lastWeight, 0.0f } };
-	};
+	auto nightBlend = [sky](RE::TESWeather::ColorType type) { return NightBlend(sky, type); };
 
 	// Full night at once, since the light is dimmed out at the handover; undimmed, vanilla's blend avoids a pop
 	if (settings.DimSunlightUnderHorizon) {
@@ -269,6 +264,39 @@ void SkySync::ApplyMoonlightColors(RE::Sky* sky)
 
 	if (gVolumetricLighting && settings.DimVolumetricLighting)
 		*gVolumetricLighting = BlendNightVolumetricLighting(sky, currentWeight, lastWeight);
+}
+
+RE::Sky::COLOR_BLEND SkySync::NightBlend(const RE::Sky* sky, RE::TESWeather::ColorType type)
+{
+	// Vanilla blends sunset into night on the climate's colour timings, which outlast the sun, so drop the time blend
+	const float currentWeight = sky->currentWeatherPct;
+	const float lastWeight = sky->lastWeather ? 1.0f - currentWeight : 0.0f;
+	auto nightColor = [type](const RE::TESWeather* weather) {
+		return weather ? weather->colorData[type][RE::TESWeather::ColorTime::kNight] : RE::Color{};
+	};
+	return RE::Sky::COLOR_BLEND{ { nightColor(sky->currentWeather), {}, nightColor(sky->lastWeather), {} }, { currentWeight, 0.0f, lastWeight, 0.0f } };
+}
+
+bool SkySync::SeamlessStreetSunlight(RE::NiColor& io_sunlight, bool& o_working) const
+{
+	o_working = false;
+	const auto sky = globals::game::sky;
+	// Outdoors too, for the street the player stands in
+	if (!settings.Enabled || !(seamlessStreet || active) || !sky || !sky->currentWeather)
+		return false;
+	// As ApplyLightColor sets it from Physical Sky's colours, without the lightning
+	if (workingLightColors) {
+		io_sunlight = SteeredLightColor();
+		o_working = true;
+		return true;
+	}
+	// As ApplyMoonlightColors and OnSkyUpdateColors change the weather's, without the lightning
+	if (sunBelowHorizon && settings.DimSunlightUnderHorizon) {
+		auto sunlightBlend = NightBlend(sky, RE::TESWeather::ColorTypes::kSunlight);
+		sky->SetColor(io_sunlight, &sunlightBlend, 0.0f);
+	}
+	io_sunlight = io_sunlight * GetLightFactor(settings.DimSunlightUnderHorizon);
+	return true;
 }
 
 float SkySync::GetDirectionalFlash(const RE::Sky* sky)
@@ -362,6 +390,7 @@ bool SkySync::Update(const RE::Sky* sky)
 {
 	std::fill(std::begin(rawDirections), std::end(rawDirections), RE::NiPoint3{});
 	active = false;
+	seamlessStreet = false;
 	currentDim = 1.0f;
 
 	if (!settings.Enabled) {
@@ -405,7 +434,12 @@ bool SkySync::Update(const RE::Sky* sky)
 		return std::exchange(immediateTransitionReady, false);
 	}
 	active = !cell || !cell->IsInteriorCell() || cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows));
-	if (!active && !interiorCelestialsRequested.load(std::memory_order_relaxed))
+	// SeamlessSkyrim: an interior with the street shown in it (Interior Sun's seamlessSun) runs too, for
+	// the street's sunlight (SeamlessStreetSunlight), steering nothing: the sky, the sun and the
+	// interior's own light are left alone. Stopped indoors, the street seen from a room at dusk had
+	// the weather's sunset light while outside the sun was dimmed and the moon had taken over.
+	seamlessStreet = !active && globals::features::interiorSun.seamlessSun;
+	if (!active && !seamlessStreet && !interiorCelestialsRequested.load(std::memory_order_relaxed))
 		return false;
 
 	const float hour = sky->currentGameHour;
@@ -420,7 +454,7 @@ bool SkySync::Update(const RE::Sky* sky)
 	ProcessMoon(sky, Caster::Masser, directions, intensities);
 	ProcessMoon(sky, Caster::Secunda, directions, intensities);
 	std::copy(std::begin(directions), std::end(directions), std::begin(rawDirections));
-	if (!active)
+	if (!active && !seamlessStreet)
 		return false;
 
 	sunBelowHorizon = sunHeight < 0.0f;
@@ -457,12 +491,8 @@ bool SkySync::Update(const RE::Sky* sky)
 	return transitionCompleted || casterSettled;
 }
 
-void SkySync::ApplyLightColor(const RE::Sky* sky) const
+RE::NiColor SkySync::SteeredLightColor() const
 {
-	// Without an override the sun light keeps the weather sunlight, already cleared for this frame in Sky_Update
-	if (!workingLightColors)
-		return;
-
 	const auto [source, target] = GetLightBodies();
 	auto bodyLight = [&](Caster body) {
 		const int idx = static_cast<int>(body);
@@ -477,7 +507,17 @@ void SkySync::ApplyLightColor(const RE::Sky* sky) const
 	const auto& masser = (*workingLightColors)[static_cast<size_t>(Caster::Masser)];
 	const auto& secunda = (*workingLightColors)[static_cast<size_t>(Caster::Secunda)];
 	const auto& moonlight = secunda.red + secunda.green + secunda.blue > masser.red + masser.green + masser.blue ? secunda : masser;
-	light += globals::features::proceduralNightSky.GetAuroraWorkingLight(light, moonlight);
+	return light + globals::features::proceduralNightSky.GetAuroraWorkingLight(light, moonlight);
+}
+
+void SkySync::ApplyLightColor(const RE::Sky* sky) const
+{
+	// Without an override the sun light keeps the weather sunlight, already cleared for this frame in Sky_Update.
+	// The street shown in an interior (SeamlessSkyrim) leaves the light to the interior.
+	if (!workingLightColors || seamlessStreet)
+		return;
+
+	RE::NiColor light = SteeredLightColor();
 	if (const float flash = GetDirectionalFlash(sky); flash > 0.0f) {
 		float linearFlash = Util::ColorSpace::GameGammaToLinear(flash);
 		if (!globals::features::linearLighting.IsLinearLightingActive())
@@ -696,6 +736,12 @@ void SkySync::ProcessSun(const RE::Sky* sky, const RE::NiPoint3& sunDir, float s
 	const auto sun = sky->sun;
 	// Vanilla's direction is replaced too: Sun::Update mirrors its night arc above the horizon, where a lowered effective horizon would reveal the disc
 	dirs[static_cast<int>(Caster::Sun)] = sunDir;
+	// SeamlessSkyrim: the street seen from an interior leaves the sky's sun alone; the disc's alpha
+	// FadeSunAtHorizon would give it
+	if (seamlessStreet) {
+		intensities[static_cast<int>(Caster::Sun)] = SunDiscFade(sunHeight);
+		return;
+	}
 	if (!sun->root || !sun->sunGlareNode || !sun->sunBase)
 		return;
 	SetSunPosition(sun, sunDir, GetSunDistance(sky));
@@ -705,9 +751,14 @@ void SkySync::ProcessSun(const RE::Sky* sky, const RE::NiPoint3& sunDir, float s
 		intensities[static_cast<int>(Caster::Sun)] = prop->kBlendColor.alpha;
 }
 
+float SkySync::SunDiscFade(float sunHeight)
+{
+	return std::clamp((sunHeight - DirectX::XMConvertToRadians(SunDiscFadeStartElevation)) / DirectX::XMConvertToRadians(SunDiscFadeElevation), 0.0f, 1.0f);
+}
+
 void SkySync::FadeSunAtHorizon(const RE::Sky* sky, float sunHeight)
 {
-	const float fade = std::clamp((sunHeight - DirectX::XMConvertToRadians(SunDiscFadeStartElevation)) / DirectX::XMConvertToRadians(SunDiscFadeElevation), 0.0f, 1.0f);
+	const float fade = SunDiscFade(sunHeight);
 	// Rebuilt the way Sun::Update blends it, since its own glare alpha already carries the clock-based fade
 	const auto weatherGlare = [](const RE::TESWeather* weather, float weight) {
 		return weather ? weather->data.sunGlare * SunGlareScale * weight : 0.0f;
@@ -801,7 +852,7 @@ SkySync::Caster SkySync::GetMoonLightCaster(const RE::Sky* sky) const
 		return prop ? prop->kBlendColor.alpha : 0.0f;
 	};
 
-	if (active && sunBelowHorizon) {
+	if ((active || seamlessStreet) && sunBelowHorizon) {
 		const Caster target = shadowFader.target;
 		if (target != Caster::Masser && target != Caster::Secunda)
 			return Caster::Zenith;
@@ -958,7 +1009,14 @@ void SkySync::ShadowFader::Update(const RE::Sky* sky, RE::NiPoint3 dirs[], float
 
 void SkySync::ShadowFader::SetLighting(const RE::Sky* sky, RE::NiPoint3 dir)
 {
-	ClampDirection(dir);
+	// SeamlessSkyrim: the street seen from an interior steers no light; the sun's is the interior's
+	if (globals::features::skySync.seamlessStreet)
+		return;
+	// Lightning strikes from overhead: hold the light there for the whole visible flash, not just while it outshines the caster
+	if (globals::features::skySync.directionalFlashActive)
+		dir = ZenithDirection;
+	else
+		ClampDirection(dir);
 
 	RE::NiMatrix3& m = sky->sun->light->local.rotate;
 	m.entry[0][0] = -dir.x;
