@@ -154,6 +154,20 @@ extern "C" DLLEXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_world
 	}
 }
 
+// A colour Linear Lighting's sunlight override holds (working space, no sunlight scale) as the game's.
+static RE::NiColor WorkingSunlightToGame(RE::NiColor color)
+{
+	const auto& linearLighting = globals::features::linearLighting;
+	// A light without the override gets the image space's sunlight scale on top.
+	color = color * (1.0f / linearLighting.GetSunlightScale(nullptr));
+	if (linearLighting.IsLinearLightingActive()) {
+		if (linearLighting.IsACEScgActive())
+			Util::ColorSpace::AP1GamutToSRGB(&color.red);
+		Util::ColorSpace::LinearToSRGB(&color.red);
+	}
+	return color;
+}
+
 // The colour a light of the game's must have to light as a_light does (3 floats). The engine's
 // lights carry the game's colours, which Linear Lighting converts and scales as they are drawn,
 // but Sky Sync gives the world's sun one already converted (LinearLighting::SetSunlightColor).
@@ -161,20 +175,30 @@ extern "C" DLLEXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_world
 // Whiterun's gate was blown out to white wherever the sun fell.
 extern "C" DLLEXPORT void SeamlessPortal_GameLightColor(const RE::NiLight* a_light, float* o_rgb)
 {
-	const auto& linearLighting = globals::features::linearLighting;
 	RE::NiColor color = a_light->GetLightRuntimeData().diffuse;
-	if (linearLighting.IsSunlightOverridden(a_light)) {
-		// A light without the override gets the image space's sunlight scale on top.
-		color = color * (1.0f / linearLighting.GetSunlightScale(nullptr));
-		if (linearLighting.IsLinearLightingActive()) {
-			if (linearLighting.IsACEScgActive())
-				Util::ColorSpace::AP1GamutToSRGB(&color.red);
-			Util::ColorSpace::LinearToSRGB(&color.red);
-		}
-	}
+	if (globals::features::linearLighting.IsSunlightOverridden(a_light))
+		color = WorkingSunlightToGame(color);
 	o_rgb[0] = color.red;
 	o_rgb[1] = color.green;
 	o_rgb[2] = color.blue;
+}
+
+// The sunlight colour on the street shown in an interior (3 floats, the game's), from the weather's as
+// vanilla blends it at this hour, as Sky Sync makes it outdoors. a_altitude: the street's height above
+// its water level, unused (this Sky Sync has no horizon dip). False: Sky Sync doesn't run for the
+// street, and io_sunlight is left as it was.
+extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlight(float, float* io_sunlight)
+{
+	RE::NiColor sunlight{ io_sunlight[0], io_sunlight[1], io_sunlight[2] };
+	bool working = false;
+	if (!globals::features::skySync.SeamlessStreetSunlight(sunlight, working))
+		return false;
+	if (working)
+		sunlight = WorkingSunlightToGame(sunlight);
+	io_sunlight[0] = sunlight.red;
+	io_sunlight[1] = sunlight.green;
+	io_sunlight[2] = sunlight.blue;
+	return true;
 }
 
 // What SeamlessSkyrim sends for the shaders, copied into the shared data as it is (Common/Seamless.hlsli
