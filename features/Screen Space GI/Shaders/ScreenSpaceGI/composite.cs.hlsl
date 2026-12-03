@@ -72,7 +72,9 @@ float3 SampleSSGIILSkin(uint2 pixCoord)
 	// SeamlessSkyrim: not on a space merged in behind a door that keeps its own ambient (Lighting.hlsl,
 	// seamlessOwnAmbient): where a ray finds nothing on screen the IL takes the dynamic cubemap of the
 	// camera's space, and the street seen from inside the inn was lit by the inn's warm room.
-	float2 uv = float2(dispatchID.xy + 0.5) * SharedData::BufferDim.zw;
+	// With an upscaler the frame is drawn into a corner of the buffer: without the ratio the doorway
+	// stood beside itself, a dark rectangle on the wall next to the door.
+	float2 uv = float2(dispatchID.xy + 0.5) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
 	float4 positionWS = mul(FrameBuffer::CameraViewProjInverse, float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1));
 	if (SharedData::SeamlessOwnAmbientPixel(positionWS.xyz / positionWS.w))
 		return;
