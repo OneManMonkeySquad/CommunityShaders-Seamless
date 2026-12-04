@@ -157,11 +157,11 @@ extern "C" DLLEXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_world
 }
 
 // A colour Linear Lighting's sunlight override holds (working space, no sunlight scale) as the game's.
-static RE::NiColor WorkingSunlightToGame(RE::NiColor color)
+// sunlightScale: what a light without the override gets on top.
+static RE::NiColor WorkingSunlightToGame(RE::NiColor color, float sunlightScale)
 {
 	const auto& linearLighting = globals::features::linearLighting;
-	// A light without the override gets the image space's sunlight scale on top.
-	color = color * (1.0f / linearLighting.GetSunlightScale(nullptr));
+	color = color * (1.0f / sunlightScale);
 	if (linearLighting.IsLinearLightingActive()) {
 		if (linearLighting.IsACEScgActive())
 			Util::ColorSpace::AP1GamutToSRGB(&color.red);
@@ -179,7 +179,7 @@ extern "C" DLLEXPORT void SeamlessPortal_GameLightColor(const RE::NiLight* a_lig
 {
 	RE::NiColor color = a_light->GetLightRuntimeData().diffuse;
 	if (globals::features::linearLighting.IsSunlightOverridden(a_light))
-		color = WorkingSunlightToGame(color);
+		color = WorkingSunlightToGame(color, globals::features::linearLighting.GetSunlightScale(nullptr));
 	o_rgb[0] = color.red;
 	o_rgb[1] = color.green;
 	o_rgb[2] = color.blue;
@@ -189,18 +189,32 @@ extern "C" DLLEXPORT void SeamlessPortal_GameLightColor(const RE::NiLight* a_lig
 // vanilla blends it at this hour, as Sky Sync makes it outdoors. a_altitude: the street's height above
 // its water level, unused (this Sky Sync has no horizon dip). False: Sky Sync doesn't run for the
 // street, and io_sunlight is left as it was.
-extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlight(float, float* io_sunlight)
+// a_sunlightScale: what the caller multiplies the colour by, the street's image space's. The frame's is
+// the interior's: divided by that one, Physical Sky's sunlight came back 10000 times too bright in a
+// room of Helios, whose interiors have a sunlight scale of 0.0001.
+extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlightScaled(float, float a_sunlightScale, float* io_sunlight)
 {
 	RE::NiColor sunlight{ io_sunlight[0], io_sunlight[1], io_sunlight[2] };
 	bool working = false;
 	if (!globals::features::skySync.SeamlessStreetSunlight(sunlight, working))
 		return false;
-	if (working)
-		sunlight = WorkingSunlightToGame(sunlight);
+	if (working) {
+		// Outdoors Physical Sky's colour lights as it is, but in an interior Linear Lighting takes the
+		// directional light's for a legacy one, the response of a white surface, and multiplies it by pi
+		// (GetCommonBufferData): the street through a doorway had three times the sun it has outside.
+		const bool legacy = globals::features::linearLighting.IsLinearLightingActive() && Util::IsInterior() && !globals::features::physicalSky.settings.forceEnableAllInteriorCells;
+		sunlight = WorkingSunlightToGame(sunlight, a_sunlightScale * (legacy ? RE::NI_PI : 1.0f));
+	}
 	io_sunlight[0] = sunlight.red;
 	io_sunlight[1] = sunlight.green;
 	io_sunlight[2] = sunlight.blue;
 	return true;
+}
+
+// For a SeamlessSkyrim from before SeamlessPortal_StreetSunlightScaled.
+extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlight(float a_altitude, float* io_sunlight)
+{
+	return SeamlessPortal_StreetSunlightScaled(a_altitude, globals::features::linearLighting.GetSunlightScale(nullptr), io_sunlight);
 }
 
 // The colour of the game's a_rgb (3 floats, in place) as the shaders take SeamlessSkyrim's: Linear
