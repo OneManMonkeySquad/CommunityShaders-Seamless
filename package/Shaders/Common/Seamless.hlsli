@@ -1,7 +1,7 @@
 // SeamlessSkyrim's part of the shaders: what the plugin sends, and the rules that read it. The same
 // file in every patched shader base. It is kept in SeamlessSkyrim's repository beside the struct
-// it must match (src/Render/ShaderData.h), so a new field changes the plugin and this file, and
-// no base's DLL.
+// it must match (src/Render/ShaderData.h), so a new field changes the plugin and this file, and of
+// a base's DLL only the version below.
 //
 // Included by Common/SharedData.hlsli inside namespace SharedData, after its cbuffer, whose last
 // field is `float4 SeamlessData[64];`. The base supplies:
@@ -9,6 +9,10 @@
 //   leaves free (the shape's tag, below);
 // - SEAMLESS_VIEW_PROJ_INVERSE and SEAMLESS_CAMERA_POS_ADJUST, defined before the include, where
 //   the frame buffer keeps them per eye.
+
+// Render::kShaderDataVersion of the plugin this file belongs to: the plugin reads this line from
+// the installed file, so a patch of another release is refused rather than read by the wrong layout.
+#define SEAMLESS_VERSION 1
 
 #ifndef SEAMLESS_VIEW_PROJ_INVERSE
 #	define SEAMLESS_VIEW_PROJ_INVERSE FrameBuffer::CameraViewProjInverse
