@@ -141,6 +141,16 @@ extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlight(float, float* io_sunligh
 	return true;
 }
 
+// Render::kShaderDataVersion of the SeamlessSkyrim release this patch belongs to, as SEAMLESS_VERSION
+// in Common/Seamless.hlsli: the plugin drives no patch of another release, whose shaders would read
+// SeamlessData by another layout. Bumped with them (docs/COMMUNITY-SHADERS-PATCH.md in SeamlessSkyrim).
+constexpr int kSeamlessVersion = 1;
+
+extern "C" DLLEXPORT int SeamlessPortal_Version()
+{
+	return kSeamlessVersion;
+}
+
 // What SeamlessSkyrim sends for the shaders, copied into the shared data as it is (Common/Seamless.hlsli
 // lays it out): a_view 0 for the world's passes, 1 for the next portal passes. a_count float4s.
 extern "C" DLLEXPORT void SeamlessPortal_SetShaderData(int a_view, const float* a_data, int a_count)
