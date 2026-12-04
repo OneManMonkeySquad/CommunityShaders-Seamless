@@ -223,6 +223,13 @@ SKSE_EXPORT int SeamlessPortal_Version()
 	return kSeamlessVersion;
 }
 
+// False when Community Shaders found a DLL it can't run with and switched itself off (errors): the
+// game's own shaders draw, and SeamlessSkyrim draws the doorway as without Community Shaders.
+SKSE_EXPORT bool SeamlessPortal_Running()
+{
+	return errors.empty();
+}
+
 // What SeamlessSkyrim sends for the shaders, copied into the shared data as it is (Common/Seamless.hlsli
 // lays it out): a_view 0 for the world's passes, 1 for the next portal passes. a_count float4s.
 SKSE_EXPORT void SeamlessPortal_SetShaderData(int a_view, const float* a_data, int a_count)
