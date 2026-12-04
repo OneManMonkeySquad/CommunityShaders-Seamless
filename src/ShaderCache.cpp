@@ -2939,6 +2939,28 @@ namespace SIE
 		}
 	}
 
+	// SeamlessSkyrim: a disk-cached shader is kept while its own .hlsl is older than it. That misses a
+	// changed include (Common/Seamless.hlsli, which lays out what SeamlessSkyrim sends) and a release's
+	// files, which unpack with the time they were last edited, not installed: the old shaders read the
+	// plugin's data by an old layout. So the cache is also kept only while no shader source differs.
+	static const std::string& ShaderSourcesDigest()
+	{
+		static const std::string digest = [] {
+			size_t sum = 0;
+			for (const auto& entry : std::filesystem::recursive_directory_iterator(L"Data/Shaders")) {
+				const auto extension = entry.path().extension();
+				if (extension != L".hlsl" && extension != L".hlsli")
+					continue;
+				std::ifstream file(entry.path(), std::ios::binary);
+				const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+				// A sum: the order the folders are walked in doesn't count.
+				sum += std::hash<std::wstring>{}(entry.path().wstring()) * 31 + std::hash<std::string>{}(text);
+			}
+			return std::format("{:016X}", sum);
+		}();
+		return digest;
+	}
+
 	void ShaderCache::ValidateDiskCache()
 	{
 		CSimpleIniA ini;
@@ -2955,6 +2977,11 @@ namespace SIE
 			}
 		} else {
 			logger::info("Disk cache outdated: no plugin version found");
+			valid = false;
+		}
+
+		if (ShaderSourcesDigest() != ini.GetValue("SeamlessSkyrim", "ShaderSources", "")) {
+			logger::info("Disk cache outdated: shader sources changed");
 			valid = false;
 		}
 
@@ -2977,6 +3004,7 @@ namespace SIE
 		CSimpleIniA ini;
 		ini.SetUnicode();
 		ini.SetValue("Cache", "PluginVersion", Plugin::VERSION.string().c_str());
+		ini.SetValue("SeamlessSkyrim", "ShaderSources", ShaderSourcesDigest().c_str());
 		globals::state->WriteDiskCacheInfo(ini);
 		ini.SaveFile(L"Data\\ShaderCache\\Info.ini");
 		logger::info("Saved disk cache info (plugin version: {})", Plugin::VERSION.string());
