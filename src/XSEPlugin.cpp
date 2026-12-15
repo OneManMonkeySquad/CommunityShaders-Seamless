@@ -281,8 +281,16 @@ extern "C" DLLEXPORT void SeamlessPortal_CameraCut()
 // holds the street's on walking out of an interior.
 extern "C" DLLEXPORT void SeamlessPortal_SpaceChanged()
 {
-	globals::features::dynamicCubemaps.resetCapture[0] = true;
-	globals::features::dynamicCubemaps.resetCapture[1] = true;
+	auto& cubemaps = globals::features::dynamicCubemaps;
+	cubemaps.resetCapture[0] = true;
+	cubemaps.resetCapture[1] = true;
+	// IBL's hold waits for two captures of the new space, and IBL::Prepass runs before the capture
+	// that resets the count: it read the old space's count and let go in its first frame. The street
+	// was lit with the room's capture and a reflections cubemap never drawn outdoors (on the first
+	// walk out of a session, no ambient at all for a third of a second). The capture under way
+	// starts over, as on a jump in game time.
+	cubemaps.capturesSinceReset = 0;
+	cubemaps.nextTask = DynamicCubemaps::NextTask::kCaptureInferAndIrradianceA;
 	globals::features::ibl.seamlessSpaceChanged = true;
 }
 
