@@ -294,6 +294,8 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	context->CSSetShaderResources(0, 2, srvs);
 
 	uint index = a_reflections ? 1 : 0;
+	if (!a_reflections)
+		capturedInterior = Util::IsInterior();
 
 	ID3D11UnorderedAccessView* uavs[3];
 	if (a_reflections) {
@@ -609,6 +611,7 @@ void DynamicCubemaps::UpdateCubemap()
 	case NextTask::kIrradianceBBAndBC6H2:
 		Irradiance(true, kIrradianceSplitB, MIPLEVELS, /*doSetup=*/false);
 		CompressToBC6H(true);
+		reflectionsComputed = true;
 		nextTask = NextTask::kCaptureInferAndIrradianceA;
 		break;
 	}
@@ -619,7 +622,7 @@ void DynamicCubemaps::PostDeferred()
 	auto context = globals::d3d::context;
 
 	ID3D11ShaderResourceView* views[2] = {
-		(activeReflections ? envReflectionsTextureBC6H : envTextureBC6H)->srv.get(),
+		(activeReflections && reflectionsComputed ? envReflectionsTextureBC6H : envTextureBC6H)->srv.get(),
 		envTextureBC6H->srv.get()
 	};
 	context->PSSetShaderResources(30, 2, views);

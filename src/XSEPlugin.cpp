@@ -199,6 +199,13 @@ extern "C" DLLEXPORT void SeamlessPortal_CameraCut()
 extern "C" DLLEXPORT void SeamlessPortal_SpaceChanged()
 {
 	auto& cubemaps = globals::features::dynamicCubemaps;
+	globals::features::ibl.seamlessReflectionFaces = 0;
+	globals::features::ibl.seamlessSpaceChanged = true;
+	// From outdoors to outdoors (a city's gate) the capture still shows what is around. Reset, the
+	// new capture held only the street ahead, and its IBL lit the city a quarter darker than it was
+	// through the gate, at once.
+	if (!cubemaps.capturedInterior && !Util::IsInterior())
+		return;
 	cubemaps.resetCapture[0] = true;
 	cubemaps.resetCapture[1] = true;
 	// IBL's hold waits for two captures of the new space, and IBL::Prepass runs before the capture
@@ -208,7 +215,6 @@ extern "C" DLLEXPORT void SeamlessPortal_SpaceChanged()
 	// starts over, as on a jump in game time.
 	cubemaps.capturesSinceReset = 0;
 	cubemaps.nextTask = DynamicCubemaps::NextTask::kCaptureInferAndIrradianceA;
-	globals::features::ibl.seamlessSpaceChanged = true;
 }
 
 extern "C" DLLEXPORT void SeamlessPortal_EndPass()

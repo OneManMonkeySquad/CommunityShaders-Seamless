@@ -91,6 +91,14 @@ public:
 	// SeamlessSkyrim: full capture cycles of the environment cubemap since its capture was last reset
 	// (IBL waits for them after a walk out).
 	uint capturesSinceReset = 0;
+	// SeamlessSkyrim: the reflections variant has been worked out to its last mip once. Its first
+	// capture comes on the first walk outdoors of a session, in sight: in between, its mips are
+	// filled a few a frame, and the composite's specular, scaled by the last mip's luminance (none
+	// yet), drew the street white for a frame. The environment cubemap stands in until then.
+	bool reflectionsComputed = false;
+	// SeamlessSkyrim: the last capture was taken in an interior (SeamlessPortal_SpaceChanged keeps
+	// the capture from outdoors to outdoors).
+	bool capturedInterior = true;
 	bool recompileFlag = false;
 	float previousHoursPassed = 0.0f;
 

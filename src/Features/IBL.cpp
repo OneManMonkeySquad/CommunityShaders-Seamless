@@ -214,13 +214,17 @@ void IBL::RegisterWeatherVariables()
 
 IBL::PerFrame IBL::GetCommonBufferData() const
 {
-	// SeamlessSkyrim: an outdoor view drawn from indoors has no IBL to use before the player has
-	// been outdoors once (loaded a game indoors).
-	const bool sceneDisabled = IsDisabledForCurrentScene() || (globals::state && globals::state->portalSharedDataActive && !computedOutdoors);
+	// SeamlessSkyrim: a portal pass draws the outdoors behind a door with the sky's IBL, as the world
+	// does there (BindForPortal); off, Whiterun seen through its gate was lit by the plain ambient,
+	// paler and flatter than the city walked into. None for a room, nor before the player has been
+	// outdoors once (loaded a game indoors).
+	const bool portalPass = globals::state && globals::state->portalSharedDataActive;
+	const bool sceneDisabled = IsDisabledForCurrentScene() || (portalPass && (Util::IsInterior() || !computedOutdoors));
 	PerFrame data = {
 		.EnableIBL = sceneDisabled ? 0u : settings.EnableIBL,
 		.PreserveFogLuminance = settings.PreserveFogLuminance,
-		.UseStaticIBL = settings.UseStaticIBL,
+		// The shaders take the static menu IBL outside the world pass, and a portal pass is outside it.
+		.UseStaticIBL = portalPass ? 0u : settings.UseStaticIBL,
 		.DALCAmount = settings.DALCAmount,
 		.EnvIBLScale = settings.EnvIBLScale,
 		.SkyIBLScale = settings.SkyIBLScale,
@@ -262,10 +266,7 @@ bool IBL::IsDisabledForCurrentScene() const
 	const bool inLoadingScreen = settings.DisableInLoadingScreen && state->IsMainOrLoadingMenuOpen();
 	const bool inWorldMap = settings.DisableInWorldMap && state->isMapMenuOpen;
 	const bool inInterior = settings.DisableInInteriors && Util::IsInterior();
-	// SeamlessSkyrim portal passes aren't in the world pass, so IBL would use its static menu
-	// lighting in place of the space's own ambient there.
-	const bool inPortal = state->portalSharedDataActive;
-	return inLoadingScreen || inWorldMap || inInterior || inPortal;
+	return inLoadingScreen || inWorldMap || inInterior;
 }
 
 bool IBL::SeamlessStreetIBL() const
@@ -304,9 +305,12 @@ void IBL::Prepass()
 	// SeamlessSkyrim: on walking out of an interior the environment cubemap (and the engine's
 	// reflections cubemap) still hold the interior: the street and the player's weapon were dark for
 	// a few frames, and the street changed from how it looked through the doorway. It keeps the
-	// light it had there until the environment cubemap has been captured outdoors twice (at most 60
-	// frames): the IBL of the last time outdoors, or none after loading a game indoors
-	// (GetCommonBufferData).
+	// light it had there until the environment cubemap has been captured outdoors twice and the
+	// engine has drawn the reflections cubemap's six faces (at most 300 frames): the IBL of the last
+	// time outdoors, or none after loading a game indoors (GetCommonBufferData). The engine starts
+	// drawing those faces some frames after the walk out, 13 to over 60; on the first walk out of a
+	// session the sky's IBL was worked out from faces never drawn, and the street under the porches
+	// was black until they came.
 	{
 		const bool interior = Util::IsInterior();
 		if (seamlessSpaceChanged.exchange(false)) {
@@ -314,8 +318,9 @@ void IBL::Prepass()
 			seamlessHoldFrames = 0;
 		}
 		lastPrepassInterior = interior;
-		constexpr uint kMaxHoldFrames = 60;
-		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames || globals::features::dynamicCubemaps.capturesSinceReset >= 2))
+		constexpr uint kMaxHoldFrames = 300;
+		const bool caughtUp = globals::features::dynamicCubemaps.capturesSinceReset >= 2 && seamlessReflectionFaces.load() == 0x3F;
+		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames || caughtUp))
 			seamlessHold = false;
 	}
 

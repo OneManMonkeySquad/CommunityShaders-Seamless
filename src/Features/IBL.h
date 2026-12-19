@@ -93,6 +93,9 @@ public:
 	// inside until the environment cubemap it is worked out from shows the outdoors.
 	bool lastPrepassInterior = false;
 	bool seamlessHold = false;
+	/** @brief SeamlessSkyrim: the faces of the engine's reflections cubemap (BSCubeMapCamera's face
+	 *  bits) drawn since the last SeamlessPortal_SpaceChanged; all six until the first. */
+	std::atomic<uint32_t> seamlessReflectionFaces = 0x3F;
 	uint seamlessHoldFrames = 0;
 	/** @brief SeamlessSkyrim: around a portal pass, binds the IBL textures (the last outdoor sky) for an
 	 *  outdoor view, or unbinds them; also used to restore the world's binding afterwards. */
