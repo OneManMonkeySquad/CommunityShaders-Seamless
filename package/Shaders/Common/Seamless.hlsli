@@ -6,7 +6,8 @@
 // Included by Common/SharedData.hlsli inside namespace SharedData, after its cbuffer, whose last
 // field is `float4 SeamlessData[64];`. The base supplies:
 // - Permutation::ExtraFlags::SeamlessShift: the lowest of five bits of ExtraShaderDescriptor it
-//   leaves free (the shape's tag, below);
+//   leaves free (the shape's tag, below); or, where that has no five bits free, SEAMLESS_TAG_DESCRIPTOR
+//   and SEAMLESS_TAG_SHIFT, defined before the include: the descriptor and the lowest bit there;
 // - SEAMLESS_VIEW_PROJ_INVERSE and SEAMLESS_CAMERA_POS_ADJUST, defined before the include, where
 //   the frame buffer keeps them per eye.
 
@@ -19,6 +20,10 @@
 #endif
 #ifndef SEAMLESS_CAMERA_POS_ADJUST
 #	define SEAMLESS_CAMERA_POS_ADJUST FrameBuffer::CameraPosAdjust
+#endif
+#ifndef SEAMLESS_TAG_DESCRIPTOR
+#	define SEAMLESS_TAG_DESCRIPTOR Permutation::ExtraShaderDescriptor
+#	define SEAMLESS_TAG_SHIFT Permutation::ExtraFlags::SeamlessShift
 #endif
 
 // SeamlessData, as Render::ShaderData. Up to four rooms are merged in behind their doors
@@ -63,7 +68,7 @@ float4 SeamlessLeafAxis(uint leaf) { return SeamlessData[58 + leaf * 2]; }
 
 // The tag of the shape being drawn (SeamlessPortal_ShapeTag). Macros, not functions: only the
 // shaders that mask include Common/Permutation.hlsli.
-#define SEAMLESS_TAG (Permutation::ExtraShaderDescriptor >> Permutation::ExtraFlags::SeamlessShift)
+#define SEAMLESS_TAG (SEAMLESS_TAG_DESCRIPTOR >> SEAMLESS_TAG_SHIFT)
 #define SeamlessShapeRemote ((SEAMLESS_TAG & 1) != 0)      // a shape of a space merged in behind a door
 #define SeamlessShapeUnmasked ((SEAMLESS_TAG & 2) != 0)    // drawn on both sides of the doorway (the player)
 #define SeamlessShapeRoom ((SEAMLESS_TAG >> 2) & 3)        // which merged room a remote shape is in
