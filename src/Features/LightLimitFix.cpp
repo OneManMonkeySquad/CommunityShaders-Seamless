@@ -478,7 +478,7 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		return false;
 	const bool     portalPass = scene == portalScene;
 	// The shape's tag as SeamlessPortal_ShapeTag gave it: bit 0 a merged room's, bits 2-3 which.
-	const uint32_t tag = (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::SeamlessTag)) >> State::kSeamlessTagShift;
+	const uint32_t tag = (globals::state->permutationData.ExtraFeatureDescriptor & static_cast<uint32_t>(State::ExtraFeatureDescriptors::SeamlessTag)) >> State::kSeamlessTagShift;
 	const bool     mergedShape = !portalPass && scene == globals::game::smState->shadowSceneNode[0] &&
 	                         (tag & 1) != 0;
 	if (!portalPass && !mergedShape)

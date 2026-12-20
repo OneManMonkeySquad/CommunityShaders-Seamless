@@ -83,7 +83,7 @@ SKSE_PLUGIN_VERSION = []() noexcept {
 }();
 
 // SeamlessSkyrim door portals: called around a portal pass (see State::BeginPortalSharedData).
-extern "C" DLLEXPORT void SeamlessPortal_BeginPass(RE::NiDirectionalLight* a_sun, bool a_interior)
+SKSE_EXPORT void SeamlessPortal_BeginPass(RE::NiDirectionalLight* a_sun, bool a_interior)
 {
 	if (globals::state && globals::state->sharedDataCB) {
 		globals::state->BeginPortalSharedData(a_sun, a_interior);
@@ -97,7 +97,7 @@ extern "C" DLLEXPORT void SeamlessPortal_BeginPass(RE::NiDirectionalLight* a_sun
 
 // SeamlessSkyrim: the near and far distance of the camera the next portal passes draw with, for
 // turning their depth into distance; a_far 0 = the world camera's.
-extern "C" DLLEXPORT void SeamlessPortal_SetPortalCamera(float a_near, float a_far)
+SKSE_EXPORT void SeamlessPortal_SetPortalCamera(float a_near, float a_far)
 {
 	if (globals::state) {
 		globals::state->portalDepthRange = { a_near, a_far };
@@ -107,7 +107,7 @@ extern "C" DLLEXPORT void SeamlessPortal_SetPortalCamera(float a_near, float a_f
 // SeamlessSkyrim: the outdoor worldspace the portal pass draws (behind a city gate), kept until
 // changed; nullptr = none. Terrain Shadows keeps its heightmap's shadows when the player's
 // worldspace has none, and describes it in the portal pass.
-extern "C" DLLEXPORT void SeamlessPortal_SetPortalWorldspace(RE::TESWorldSpace* a_worldspace)
+SKSE_EXPORT void SeamlessPortal_SetPortalWorldspace(RE::TESWorldSpace* a_worldspace)
 {
 	globals::features::terrainShadows.portalWorldspace = a_worldspace;
 }
@@ -115,7 +115,7 @@ extern "C" DLLEXPORT void SeamlessPortal_SetPortalWorldspace(RE::TESWorldSpace* 
 // SeamlessSkyrim: the sun's shadows for the next portal passes of an outdoor space, rendered with
 // that space's own shadow light into shadow map arrays made like the engine's
 // (kSHADOWMAPS_ESRAM, kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM); a_light nullptr = none.
-extern "C" DLLEXPORT void SeamlessPortal_SetPortalShadows(RE::BSShadowDirectionalLight* a_light, ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps)
+SKSE_EXPORT void SeamlessPortal_SetPortalShadows(RE::BSShadowDirectionalLight* a_light, ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps)
 {
 	if (globals::state) {
 		globals::state->portalShadows = { a_light, a_shadowMaps, a_volumetricShadowMaps };
@@ -125,7 +125,7 @@ extern "C" DLLEXPORT void SeamlessPortal_SetPortalShadows(RE::BSShadowDirectiona
 // The direction toward the sun outdoors at a_hour as Sky Sync turns it, from the sun's position
 // vanilla gives it then (3 floats each). False: Sky Sync doesn't place the sun (off, or night).
 // Indoors the sky updates no sun: the street merged into an interior is lit with this.
-extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const float* a_vanillaSunPosition, float* o_towardSun)
+SKSE_EXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const float* a_vanillaSunPosition, float* o_towardSun)
 {
 	RE::NiPoint3 towardSun;
 	if (!globals::features::skySync.OutdoorSunDirection(a_hour, { a_vanillaSunPosition[0], a_vanillaSunPosition[1], a_vanillaSunPosition[2] }, towardSun))
@@ -141,7 +141,7 @@ extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const
 // coordinates into the interior's (3x3, rows), then z scale and z offset (interior z = street z *
 // scale + offset). Physical Sky draws the sky and the distance seen through the doorway as outdoors.
 // nullptr: none.
-extern "C" DLLEXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_worldspace, const float* a_placement)
+SKSE_EXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_worldspace, const float* a_placement)
 {
 	auto& street = globals::features::physicalSky.seamlessStreet;
 	street.worldspace = a_worldspace;
@@ -174,7 +174,7 @@ static RE::NiColor WorkingSunlightToGame(RE::NiColor color, float sunlightScale)
 // but Sky Sync gives the world's sun one already converted (LinearLighting::SetSunlightColor).
 // Copied onto the portal scene's sun, that one was converted a second time: the city behind
 // Whiterun's gate was blown out to white wherever the sun fell.
-extern "C" DLLEXPORT void SeamlessPortal_GameLightColor(const RE::NiLight* a_light, float* o_rgb)
+SKSE_EXPORT void SeamlessPortal_GameLightColor(const RE::NiLight* a_light, float* o_rgb)
 {
 	RE::NiColor color = a_light->GetLightRuntimeData().diffuse;
 	if (globals::features::linearLighting.IsSunlightOverridden(a_light))
@@ -191,7 +191,7 @@ extern "C" DLLEXPORT void SeamlessPortal_GameLightColor(const RE::NiLight* a_lig
 // a_sunlightScale: what the caller multiplies the colour by, the street's image space's. The frame's is
 // the interior's: divided by that one, Physical Sky's sunlight came back 10000 times too bright in a
 // room of Helios, whose interiors have a sunlight scale of 0.0001.
-extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlightScaled(float, float a_sunlightScale, float* io_sunlight)
+SKSE_EXPORT bool SeamlessPortal_StreetSunlightScaled(float, float a_sunlightScale, float* io_sunlight)
 {
 	RE::NiColor sunlight{ io_sunlight[0], io_sunlight[1], io_sunlight[2] };
 	bool working = false;
@@ -211,14 +211,14 @@ extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlightScaled(float, float a_sun
 }
 
 // For a SeamlessSkyrim from before SeamlessPortal_StreetSunlightScaled.
-extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlight(float a_altitude, float* io_sunlight)
+SKSE_EXPORT bool SeamlessPortal_StreetSunlight(float a_altitude, float* io_sunlight)
 {
 	return SeamlessPortal_StreetSunlightScaled(a_altitude, globals::features::linearLighting.GetSunlightScale(nullptr), io_sunlight);
 }
 
 // The colour of the game's a_rgb (3 floats, in place) as the shaders take SeamlessSkyrim's: Linear
 // Lighting converts the engine's own before they see them, so the plugin's must come the same way.
-extern "C" DLLEXPORT void SeamlessPortal_ColorToWorking(float* a_rgb)
+SKSE_EXPORT void SeamlessPortal_ColorToWorking(float* a_rgb)
 {
 	globals::features::linearLighting.SRGBToWorking(a_rgb);
 }
@@ -228,27 +228,27 @@ extern "C" DLLEXPORT void SeamlessPortal_ColorToWorking(float* a_rgb)
 // SeamlessData by another layout. Bumped with them (docs/COMMUNITY-SHADERS-PATCH.md in SeamlessSkyrim).
 constexpr int kSeamlessVersion = 1;
 
-extern "C" DLLEXPORT int SeamlessPortal_Version()
+SKSE_EXPORT int SeamlessPortal_Version()
 {
 	return kSeamlessVersion;
 }
 
 // False when Community Shaders found a DLL it can't run with and switched itself off (errors): the
 // game's own shaders draw, and SeamlessSkyrim draws the doorway as without Community Shaders.
-extern "C" DLLEXPORT bool SeamlessPortal_Running()
+SKSE_EXPORT bool SeamlessPortal_Running()
 {
 	return errors.empty();
 }
 
 // What SeamlessSkyrim sends for the shaders, copied into the shared data as it is (Common/Seamless.hlsli
 // lays it out): a_view 0 for the world's passes, 1 for the next portal passes. a_count float4s.
-extern "C" DLLEXPORT void SeamlessPortal_SetShaderData(int a_view, const float* a_data, int a_count)
+SKSE_EXPORT void SeamlessPortal_SetShaderData(int a_view, const float* a_data, int a_count)
 {
 	std::memcpy(globals::state->seamlessData[a_view], a_data, static_cast<size_t>(a_count) * sizeof(float4));
 }
 
 // The street merged into an interior can be lit with the sky's IBL it has outdoors.
-extern "C" DLLEXPORT bool SeamlessPortal_StreetIBL()
+SKSE_EXPORT bool SeamlessPortal_StreetIBL()
 {
 	const auto& ibl = globals::features::ibl;
 	return ibl.loaded && ibl.SeamlessStreetIBL();
@@ -256,21 +256,21 @@ extern "C" DLLEXPORT bool SeamlessPortal_StreetIBL()
 
 // The street merged into an interior: the sun's light and shadows on (Interior Sun), as for an
 // interior flagged for them.
-extern "C" DLLEXPORT void SeamlessPortal_SetInteriorSun(bool a_on)
+SKSE_EXPORT void SeamlessPortal_SetInteriorSun(bool a_on)
 {
 	globals::features::interiorSun.seamlessSun = a_on;
 }
 
 // SeamlessSkyrim walked the player out of a doorway: the skylighting probes around the street settle
 // in the next frames at once, as they would behind a loading screen.
-extern "C" DLLEXPORT void SeamlessPortal_SettleSkylighting()
+SKSE_EXPORT void SeamlessPortal_SettleSkylighting()
 {
 	globals::features::skylighting.seamlessSettleFrames = 16;
 }
 
 // SeamlessSkyrim teleported the camera through a doorway this frame: frame generation starts
 // afresh at its present instead of making a frame between the two places.
-extern "C" DLLEXPORT void SeamlessPortal_CameraCut()
+SKSE_EXPORT void SeamlessPortal_CameraCut()
 {
 	FidelityFX::seamlessCameraCut = true;
 }
@@ -278,7 +278,7 @@ extern "C" DLLEXPORT void SeamlessPortal_CameraCut()
 // SeamlessSkyrim carried the player into another space without a loading screen (called after the
 // teleport, before the first frame there): what a loading screen's close resets is reset, and IBL
 // holds the street's on walking out of an interior.
-extern "C" DLLEXPORT void SeamlessPortal_SpaceChanged()
+SKSE_EXPORT void SeamlessPortal_SpaceChanged()
 {
 	auto& cubemaps = globals::features::dynamicCubemaps;
 	cubemaps.resetCapture[0] = true;
@@ -293,7 +293,7 @@ extern "C" DLLEXPORT void SeamlessPortal_SpaceChanged()
 	globals::features::ibl.seamlessSpaceChanged = true;
 }
 
-extern "C" DLLEXPORT void SeamlessPortal_EndPass()
+SKSE_EXPORT void SeamlessPortal_EndPass()
 {
 	if (globals::state && globals::state->portalSharedDataActive) {
 		globals::state->EndPortalSharedData();

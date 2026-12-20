@@ -153,8 +153,9 @@ void State::UpdateLightingShaderPermutation(RE::BSShader* a_shader, RE::BSRender
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
 	constexpr auto isEye = static_cast<uint32_t>(ExtraShaderDescriptors::IsEye);
-	constexpr auto seamlessTag = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessTag);
-	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | isEye | seamlessTag);
+	constexpr auto seamlessTag = static_cast<uint32_t>(ExtraFeatureDescriptors::SeamlessTag);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | isEye);
+	permutationData.ExtraFeatureDescriptor &= ~seamlessTag;
 
 	if (IsEyePass(a_shader, a_pass))
 		permutationData.ExtraShaderDescriptor |= isEye;
@@ -170,7 +171,7 @@ void State::UpdateLightingShaderPermutation(RE::BSShader* a_shader, RE::BSRender
 		return module ? reinterpret_cast<ShapeTag_t>(GetProcAddress(module, "SeamlessPortal_ShapeTag")) : nullptr;
 	}();
 	if (seamlessShapeTag)
-		permutationData.ExtraShaderDescriptor |= (seamlessShapeTag(a_pass) << kSeamlessTagShift) & seamlessTag;
+		permutationData.ExtraFeatureDescriptor |= (seamlessShapeTag(a_pass) << kSeamlessTagShift) & seamlessTag;
 
 	auto* alphaProperty = a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get();
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&

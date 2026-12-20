@@ -1012,11 +1012,7 @@ void SkySync::ShadowFader::SetLighting(const RE::Sky* sky, RE::NiPoint3 dir)
 	// SeamlessSkyrim: the street seen from an interior steers no light; the sun's is the interior's
 	if (globals::features::skySync.seamlessStreet)
 		return;
-	// Lightning strikes from overhead: hold the light there for the whole visible flash, not just while it outshines the caster
-	if (globals::features::skySync.directionalFlashActive)
-		dir = ZenithDirection;
-	else
-		ClampDirection(dir);
+	ClampDirection(dir);
 
 	RE::NiMatrix3& m = sky->sun->light->local.rotate;
 	m.entry[0][0] = -dir.x;

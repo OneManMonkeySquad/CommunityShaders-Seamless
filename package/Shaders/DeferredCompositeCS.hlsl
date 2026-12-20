@@ -232,7 +232,10 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 	const bool iblLit = SharedData::iblSettings.EnableIBL && !eyePixel;
 #endif
 #if defined(RADIANCE_CASCADES)
-	const bool rcActive = notSky && RcActive();
+	// SeamlessSkyrim: not on a space merged in behind a door, which keeps its own ambient whole. The
+	// cascades trace the camera's space, the voxels of its cell and the probes of its sky: the street seen
+	// from inside the inn took the inn's light, and only the share of its own ambient kept indoors.
+	const bool rcActive = notSky && RcActive() && SharedData::SeamlessPixelSpace(positionWS.xyz) < 0;
 #endif
 
 #if defined(SKYLIGHTING)

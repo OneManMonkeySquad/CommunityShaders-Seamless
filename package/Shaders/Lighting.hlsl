@@ -3747,7 +3747,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if !defined(DEFERRED)
 	// Eyes are alpha blended, so they draw after the composite that gives way to Radiance Cascades' traced light.
 	// Outdoors they keep it whole: skin gets the cut back as traced light, which eyes never receive.
-	if (IsEyeMaterial() && SharedData::InInterior && inWorld && !inReflection && SharedData::radianceCascadesSettings.ReplaceAmbient)
+	// SeamlessSkyrim: so do those of a merged space, as its skin (DeferredCompositeCS.hlsl).
+	if (IsEyeMaterial() && SharedData::InInterior && inWorld && !inReflection && SharedData::radianceCascadesSettings.ReplaceAmbient && !SeamlessShapeRemote)
 		ambientKept = SharedData::radianceCascadesSettings.AmbientKept;
 #	endif
 

@@ -54,6 +54,9 @@ namespace SharedData
 		float4 SeamlessData[64];
 	};
 
+// SeamlessSkyrim: ExtraShaderDescriptor has only four bits free here.
+#define SEAMLESS_TAG_DESCRIPTOR Permutation::ExtraFeatureDescriptor
+#define SEAMLESS_TAG_SHIFT Permutation::ExtraFeatureFlags::SeamlessShift
 #include "Common/Seamless.hlsli"
 
 	struct GrassLightingSettings

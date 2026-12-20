@@ -456,9 +456,6 @@ void Deferred::DeferredPasses()
 			ID3D11SamplerState* skySampler = physSky.sampSv.get();
 			context->CSSetSamplers(1, 1, &skySampler);
 		}
-		// SeamlessSkyrim: the street merged into an interior takes its outdoor IBL (IBL.hlsli OutdoorIBLTexture).
-		ID3D11ShaderResourceView* outdoorIBL = ibl.loaded ? ibl.outdoorIBLTexture->srv.get() : nullptr;
-		context->CSSetShaderResources(IBL::kOutdoorIBLSlot, 1, &outdoorIBL);
 		globals::features::viewAtmosphere.Bind(true);
 
 		ID3D11UnorderedAccessView* uavs[3]{ REX::W32::AsReal(main.UAV), REX::W32::AsReal(normals.UAV), REX::W32::AsReal(motionVectors.UAV) };
@@ -494,7 +491,6 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, 2, views);
 		context->CSSetShaderResources(PHYSICAL_SKY_SLOT, 5, views);
 		context->CSSetShaderResources(RADIANCE_REFLECTIONS_SLOT, 1, views);
-		context->CSSetShaderResources(IBL::kOutdoorIBLSlot, 1, views);
 
 		ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);

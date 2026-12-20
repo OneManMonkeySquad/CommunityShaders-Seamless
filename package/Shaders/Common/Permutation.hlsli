@@ -100,7 +100,6 @@ namespace Permutation
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
 		static const uint SnowInactive = (1u << 29);
-		static const uint SeamlessShift = 26;  // SeamlessSkyrim: bits 26-30, the shape's tag (Common/Seamless.hlsli)
 	}
 
 	namespace ExtraFeatureFlags
@@ -113,6 +112,7 @@ namespace Permutation
 		static const int THLand5HasDisplacement = (1 << 5);
 		static const int THLandHasDisplacement = (1 << 9);
 		static const int TVMeshVariation = (1 << 10);
+		static const uint SeamlessShift = 26;  // SeamlessSkyrim: bits 26-30, the shape's tag (Common/Seamless.hlsli, SEAMLESS_TAG_DESCRIPTOR)
 	}
 
 	cbuffer PerShader : register(b4)

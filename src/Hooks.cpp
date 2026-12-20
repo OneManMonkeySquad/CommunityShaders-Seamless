@@ -299,7 +299,7 @@ namespace UtilityExtensions
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
-			globals::state->UpdateLightingShaderPermutation(pass);
+			globals::state->UpdateLightingShaderPermutation(nullptr, pass);
 			func(shader, pass, renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -315,7 +315,7 @@ namespace WaterExtensions
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
-			globals::state->UpdateLightingShaderPermutation(pass);
+			globals::state->UpdateLightingShaderPermutation(nullptr, pass);
 			func(shader, pass, renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -329,7 +329,7 @@ namespace EffectExtensions
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
 			// SeamlessSkyrim: effects of the merged space are fogged as that space (Effect.hlsl).
-			globals::state->UpdateLightingShaderPermutation(pass);
+			globals::state->UpdateLightingShaderPermutation(nullptr, pass);
 			func(shader, pass, renderFlags);
 			if (globals::state->currentVertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SkyObject))
 				globals::features::reverseZ.ClearSkyDepthBias();

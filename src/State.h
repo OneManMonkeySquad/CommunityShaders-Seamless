@@ -475,11 +475,7 @@ public:
 		IsGalaxyLayer = 1 << 25,
 		PlacedEffect = 1 << 26,
 		SnowInactive = 1 << 29,
-		// SeamlessSkyrim: the tag its plugin gives the shape being drawn (SeamlessPortal_ShapeTag), in
-		// five bits this fork leaves free; Permutation::ExtraFlags::SeamlessShift in the shaders.
-		SeamlessTag = 31 << 26,
 	};
-	static constexpr uint32_t kSeamlessTagShift = 26;
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
 	enum class ExtraFeatureDescriptors : uint32_t
@@ -492,8 +488,13 @@ public:
 		THLand5HasDisplacement = 1 << 5,
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
-		TVMeshVariation = 1 << 10
+		TVMeshVariation = 1 << 10,
+		// SeamlessSkyrim: the tag its plugin gives the shape being drawn (SeamlessPortal_ShapeTag), in
+		// five bits this fork leaves free; Permutation::ExtraFeatureFlags::SeamlessShift in the shaders.
+		// Not in ExtraShaderDescriptors, which has only four bits free here.
+		SeamlessTag = 31u << 26,
 	};
+	static constexpr uint32_t kSeamlessTagShift = 26;
 
 	bool inWorld = false;
 	bool worldRenderedThisFrame = false;  // Main_RenderWorld ran this frame; Reset() clears it after Present

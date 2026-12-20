@@ -259,8 +259,10 @@ void IBL::Prepass()
 
 	if (seamlessHold && computedOutdoors) {
 		auto* holdContext = globals::d3d::context;
-		const D3D11_BOX env{ 0, 0, 0, 3, 1, 1 };
-		const D3D11_BOX sky{ 0, 1, 0, 3, 2, 1 };
+		// Every texel of a row: past the SH, DiffuseIBLCS caches the DALC-to-IBL ratio of that time.
+		const UINT width = outdoorIBLTexture->desc.Width;
+		const D3D11_BOX env{ 0, 0, 0, width, 1, 1 };
+		const D3D11_BOX sky{ 0, 1, 0, width, 2, 1 };
 		holdContext->CopySubresourceRegion(envIBLTexture->resource.get(), 0, 0, 0, 0, outdoorIBLTexture->resource.get(), 0, &env);
 		holdContext->CopySubresourceRegion(skyIBLTexture->resource.get(), 0, 0, 0, 0, outdoorIBLTexture->resource.get(), 0, &sky);
 		ID3D11ShaderResourceView* views[2]{ envIBLTexture->srv.get(), skyIBLTexture->srv.get() };

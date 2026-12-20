@@ -120,14 +120,10 @@ void TerrainHeightMap::LoadForCurrentWorldspace(RE::TESWorldSpace* a_fallback)
 
 	if (!worldspace) {
 		lastWorldspace.clear();
-		if (texHeightMap && ++framesWithoutWorld > kReleaseFrames) {
-			texHeightMap = nullptr;
-			cachedHeightmap = nullptr;
-			++loadGeneration;
-		}
+		// SeamlessSkyrim: kept indoors, not freed after a minute there: a seamless door out has no loading
+		// screen to hide reading it again and Terrain Shadows' precompute.
 		return;
 	}
-	framesWithoutWorld = 0;
 
 	if (a_fallback && !heightmaps.contains(worldspace->GetFormEditorID()))
 		worldspace = Util::GetLandDataWorldspace(a_fallback);
