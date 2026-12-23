@@ -339,6 +339,9 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #	endif
 
 #	if defined(IBL)
+			// SeamlessSkyrim: how much of the light without IBL is left while it fades in after the first
+			// walk out of an interior (DiffuseIBLCS).
+			const float seamlessWithoutIBL = iblLit ? ImageBasedLighting::SkyIBLTexture.Load(int3(4, 0, 0)).x : 1.0;
 			if (iblLit) {
 				float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
 				float3 fullSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
@@ -371,7 +374,9 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 				reflectionsSpecular *= skylightingSpecular;
 #		endif
 				finalIrradiance = ImageBasedLighting::ApplyAmbientReflectionFallback(envSpecular, skySpecular, reflectionsSpecular, positionWS.xyz);
-			} else
+			}
+			const float3 seamlessIBLIrradiance = finalIrradiance;
+			[branch] if (seamlessWithoutIBL > 0.0)
 #	endif
 			{
 #	if defined(INTERIOR)
@@ -407,6 +412,9 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 				finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #	endif
 			}
+#	if defined(IBL)
+			finalIrradiance = lerp(seamlessIBLIrradiance, finalIrradiance, seamlessWithoutIBL);
+#	endif
 
 #	if defined(DEBUG_VIEW)
 			debugCubemapIrradiance = finalIrradiance;
