@@ -485,7 +485,11 @@ PS_OUTPUT main(PS_INPUT input)
 	float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 
 #		if defined(RENDER_SHADOWMASK)
-	if (SharedData::InInterior)
+	// SeamlessSkyrim: the street merged into an interior (SeamlessParams().w) alone reads this mask
+	// then, and is in the sun beyond the shadows' reach, as outdoors: the hills seen through the
+	// doorway were as dark as in full shadow from there on.
+	const bool noSunBeyond = SharedData::InInterior && SharedData::SeamlessParams().w <= 0;
+	if (noSunBeyond)
 		shadowColor = float4(0, 0, 0, 0);
 
 	if (EndSplitDistances.z >= shadowMapDepth) {
@@ -559,7 +563,7 @@ PS_OUTPUT main(PS_INPUT input)
 			shadowVisibility = min(shadowVisibility, lerp(1, focusShadowVisibility, focusShadowFade));
 		}
 
-		shadowColor.xyzw = lerp(1.0 * !SharedData::InInterior, shadowVisibility, fadeFactor);
+		shadowColor.xyzw = lerp(1.0 * !noSunBeyond, shadowVisibility, fadeFactor);
 	}
 #		elif defined(RENDER_SHADOWMASKSPOT)
 	float4 positionLS = mul(transpose(ShadowMapProj[0]), float4(positionMS.xyz, 1));

@@ -186,6 +186,10 @@ public:
 
 	/** @brief Creates GPU buffers, compute shaders, and constant buffers for clustered lighting. */
 	virtual void SetupResources() override;
+	// SeamlessSkyrim may drop a light of its scenes between two passes of a frame. Let go with the frame, not at
+	// the next one's first use: that comes after its cull, and a light destroyed there is still in the passes built.
+	eastl::vector<RE::NiPointer<RE::BSLight>> seamlessHeldLights;
+	virtual void Reset() override { seamlessHeldLights.clear(); }
 
 	virtual void SaveSettings(json& o_json) override;
 	virtual void LoadSettings(json& o_json) override;
