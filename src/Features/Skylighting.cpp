@@ -584,8 +584,9 @@ void Skylighting::Prepass()
 	}
 	previousShadowDataAvailable = shadowDataAvailable;
 
-	if (interior)
-		RenderOcclusion();
+	// SeamlessSkyrim: no capture indoors (RenderOcclusion was called here). Nothing reads the probes there
+	// (InInterior), and drawn in the middle of the world it left the engine its own view and no colour
+	// target: the first frame after walking in had no light but the reflections.
 
 	globals::state->UpdateFeatureData(true);
 

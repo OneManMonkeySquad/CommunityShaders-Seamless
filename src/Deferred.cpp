@@ -310,6 +310,12 @@ void Deferred::EarlyPrepasses()
 
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);  // Run OMSetRenderTargets again
 
+	// The engine still has the sun's shadow map as its depth target. The first volumetric lighting of a
+	// session clears its textures before it changes that: bound as a target again, the map left t99 and
+	// the frame had no sun shadows.
+	GET_INSTANCE_MEMBER(depthStencil, globals::game::shadowState)
+	depthStencil = static_cast<uint32_t>(RE::RENDER_TARGETS_DEPTHSTENCIL::kNONE);
+
 	// Shadow maps have just been rendered — upload BSShadowDirectionalLight data to t98.
 	CopyShadowLightData();
 

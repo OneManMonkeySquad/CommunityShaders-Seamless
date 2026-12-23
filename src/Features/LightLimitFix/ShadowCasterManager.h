@@ -1044,6 +1044,11 @@ namespace ShadowCasterManager
 	/// Resets transient pool entries and session overrides on scene transitions.
 	void ResetSession();
 
+	/// Does the reset a bulk light teardown left pending; true if there was one. The shadow pass that does it
+	/// draws no shadow maps in its frame. SeamlessSkyrim: done after the teleport through a doorway instead
+	/// (SeamlessPortal_SpaceChanged), whose light update has let go of the old space's lights by then.
+	bool DrainSessionReset();
+
 	/// True on the thread driving a shadow light's Render(); render-pass hooks validate pass chains only inside it.
 	bool InShadowRenderWindow();
 

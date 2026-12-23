@@ -4,6 +4,7 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
+#include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/SkySync.h"
@@ -274,6 +275,21 @@ extern "C" DLLEXPORT void SeamlessPortal_SpaceChanged()
 	cubemaps.capturesSinceReset = 0;
 	cubemaps.nextTask = DynamicCubemaps::NextTask::kCaptureInferAndIrradianceA;
 	globals::features::ibl.seamlessSpaceChanged = true;
+	// The first frame had the old space's sun shadows, and none of the new one's shadow casting lights.
+	ShadowCasterManager::DrainSessionReset();
+	// Whether the room has sun is read after the frame's shadow maps are culled: the first ones had the
+	// windows' openings shut, and no sunlight on the floor.
+	if (globals::features::interiorSun.loaded)
+		globals::features::interiorSun.EarlyPrepass();
+}
+
+// Whether the first frame drawn in a new space is lit as the next ones: SeamlessSkyrim shows the one
+// before the crossing in its place otherwise. Physical Sky takes its state for a frame before the
+// player is carried over, and its first frame hasn't been looked at.
+extern "C" DLLEXPORT bool SeamlessPortal_FirstFrameRight()
+{
+	const auto& sky = globals::features::physicalSky;
+	return !(sky.loaded && sky.settings.enabled);
 }
 
 extern "C" DLLEXPORT void SeamlessPortal_EndPass()

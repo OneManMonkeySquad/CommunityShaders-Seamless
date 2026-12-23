@@ -4520,6 +4520,21 @@ namespace ShadowCasterManager
 		return false;
 	}
 
+	bool DrainSessionReset()
+	{
+		if (!s_pendingSessionReset.exchange(false, std::memory_order_acquire))
+			return false;
+		s_lastPlayerMotionFrame = -1;
+		s_playerWasMoving = false;
+		ForgetPlayerPose();
+		s_actorPoses.clear();
+		s_everHadShadow.clear();
+		s_fadedOutLights.clear();
+		s_lastValidFrame.clear();
+		ResetSession();
+		return true;
+	}
+
 	void ScheduleShadowCasters()
 	{
 		ZoneScopedN("SCM::ScheduleShadowCasters");
@@ -4577,17 +4592,8 @@ namespace ShadowCasterManager
 		// Drain a pending teardown reset before touching any slot, then SKIP this pass:
 		// ClearLightArrays frees the lights but doesn't shrink activeShadowLights, so
 		// scoring it now touches freed memory. Load-bearing: don't remove this return.
-		if (s_pendingSessionReset.exchange(false, std::memory_order_acquire)) {
-			s_lastPlayerMotionFrame = -1;
-			s_playerWasMoving = false;
-			ForgetPlayerPose();
-			s_actorPoses.clear();
-			s_everHadShadow.clear();
-			s_fadedOutLights.clear();
-			s_lastValidFrame.clear();
-			ResetSession();
+		if (DrainSessionReset())
 			return;
-		}
 
 		// Drain a pending cell-grid shift. Slots stay owned (unlike the session reset
 		// above), so this doesn't skip the pass -- it only drops caches keyed on

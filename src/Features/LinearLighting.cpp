@@ -348,6 +348,11 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 		const auto* sunLight = shadowSceneNode ? shadowSceneNode->GetRuntimeData().sunLight : nullptr;
 		data.isDirLightLinear = sunLight && IsSunlightOverridden(sunLight->light.get());
 	}
+	// SeamlessSkyrim: the scale the engine multiplies the sun with now. Prepass takes it after this data is
+	// sent for the world, so the first frame in a new space divided its sun by the old space's: walking out
+	// of a room (1) the street (2.5) was over twice too bright in the sun.
+	if (data.enableLinearLighting && globals::state->inWorld)
+		dirLightMult = globals::game::imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale;
 	data.dirLightMult = dirLightMult;
 
 	Settings sanitizedSettings = settings;
