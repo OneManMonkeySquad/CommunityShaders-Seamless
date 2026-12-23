@@ -195,6 +195,15 @@ void ApplyReflectionExponentialHeightFog(inout float3 color, float3 positionWS, 
 }
 #	endif
 
+// SeamlessSkyrim: with the street merged into an interior, every distant tree drawn is the street's
+// (an interior has no LOD of its own), so it is lit by the street's sun and ambient as the street's
+// other shapes are (Lighting.hlsl). Lit by the interior's, the forest behind a stable's doorway was
+// black.
+bool SeamlessStreetTrees()
+{
+	return SharedData::SeamlessParams().w > 0 && SharedData::SeamlessRemoteDirColor(0).w > 0;
+}
+
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
@@ -239,9 +248,12 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 	float3 normal = -normalize(cross(ddx, ddy));
 
-	float3 directionalAmbientColor = max(0, Color::Ambient(SharedData::GetAmbient(normal)));
+	float3 directionalAmbientColor = max(0, Color::Ambient(SeamlessStreetTrees() ? ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normal, 0))) * SharedData::SeamlessRemoteDirDirection(0).w : SharedData::GetAmbient(normal)));
 #		if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	if (SeamlessStreetTrees()) {
+		if (SharedData::SeamlessStreetIBL())
+			directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal);
+	} else if (SharedData::iblSettings.EnableIBL) {
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 	}
 #		endif
@@ -265,7 +277,7 @@ PS_OUTPUT main(PS_INPUT input)
 		dirShadow *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
 #			endif
 
-	float3 diffuseColor = Color::DirectionalLight(SharedData::DirLightColor.xyz) * dirShadow * 0.5 * Color::BRDFScale;
+	float3 diffuseColor = Color::DirectionalLight(SeamlessStreetTrees() ? SharedData::SeamlessRemoteDirColor(0).xyz : SharedData::DirLightColor.xyz) * dirShadow * 0.5 * Color::BRDFScale;
 
 #			if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
@@ -318,7 +330,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float dirShadow = ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
 #			endif
 
-	float3 diffuseColor = Color::DirectionalLight(SharedData::DirLightColor.xyz) * dirShadow * 0.5 * Color::BRDFScale;
+	float3 diffuseColor = Color::DirectionalLight(SeamlessStreetTrees() ? SharedData::SeamlessRemoteDirColor(0).xyz : SharedData::DirLightColor.xyz) * dirShadow * 0.5 * Color::BRDFScale;
 
 #			if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
