@@ -365,6 +365,9 @@ public:
 	/** @brief Compiles (or re-lazily-compiles) the clustering and shadow-demand compute shaders. */
 	void CompileComputeShaders();
 	virtual void Reset() override;
+	// SeamlessSkyrim may drop a light of its scenes between two passes of a frame. Let go with the frame, not at
+	// the next one's first use: that comes after its cull, and a light destroyed there is still in the passes built.
+	eastl::vector<RE::NiPointer<RE::BSLight>> seamlessHeldLights;
 	virtual void OnSceneTransitionReset(bool opening) override;
 	virtual bool WantsRenderPassSkipHook() const override { return true; }
 	/** @copydoc Feature::ShouldSkipRenderPass */
