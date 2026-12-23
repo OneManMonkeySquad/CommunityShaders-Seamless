@@ -97,6 +97,17 @@ public:
 	 *  bits) drawn since the last SeamlessPortal_SpaceChanged; all six until the first. */
 	std::atomic<uint32_t> seamlessReflectionFaces = 0x3F;
 	uint seamlessHoldFrames = 0;
+	/** @brief SeamlessSkyrim: after the hold DiffuseIBLCS blends the fresh IBL with what the street was
+	 *  lit with during it: SH in texels 0-2, the held one's weight in texel 3 (y: there was no IBL). */
+	Texture2D* heldEnvIBLTexture = nullptr;
+	Texture2D* heldSkyIBLTexture = nullptr;
+	/** @brief What is left of that fade, 1 to 0, and the weight the textures hold now. */
+	float seamlessFade = 0.0f;
+	float seamlessFadeWritten = 0.0f;
+	/** @brief It fades in from no IBL at all (loaded indoors, never been out). */
+	bool seamlessFadeFromNone = false;
+	void BeginSeamlessFade();
+	void UpdateSeamlessFade();
 	/** @brief SeamlessSkyrim: around a portal pass, binds the IBL textures (the last outdoor sky) for an
 	 *  outdoor view, or unbinds them; also used to restore the world's binding afterwards. */
 	void BindForPortal(bool a_outdoors);

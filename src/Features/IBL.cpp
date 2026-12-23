@@ -316,12 +316,15 @@ void IBL::Prepass()
 		if (seamlessSpaceChanged.exchange(false)) {
 			seamlessHold = lastPrepassInterior && !interior;
 			seamlessHoldFrames = 0;
+			seamlessFade = 0.0f;
 		}
 		lastPrepassInterior = interior;
 		constexpr uint kMaxHoldFrames = 300;
 		const bool caughtUp = globals::features::dynamicCubemaps.capturesSinceReset >= 2 && seamlessReflectionFaces.load() == 0x3F;
-		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames || caughtUp))
+		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames || caughtUp)) {
 			seamlessHold = false;
+			BeginSeamlessFade();
+		}
 	}
 
 	if (IsDisabledForCurrentScene()) {
@@ -338,6 +341,8 @@ void IBL::Prepass()
 		return;
 	}
 
+	UpdateSeamlessFade();
+
 	auto context = globals::d3d::context;
 
 	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
@@ -353,6 +358,9 @@ void IBL::Prepass()
 	std::array<ID3D11ShaderResourceView*, 1> srvs = { (dynamicCubemaps.loaded && envTexture) ? envTexture->srv.get() : nullptr };
 	std::array<ID3D11UnorderedAccessView*, 1> uavs = { envIBLTexture->uav.get() };
 	std::array<ID3D11SamplerState*, 1> samplers = { Deferred::GetSingleton()->linearSampler };
+
+	ID3D11ShaderResourceView* heldSRV = heldEnvIBLTexture->srv.get();
+	context->CSSetShaderResources(1, 1, &heldSRV);
 
 	// IBL - Environment cubemap SH projection (skip for DALC-based modes that don't use EnvIBL)
 	if (settings.DALCMode < 2) {
@@ -379,6 +387,8 @@ void IBL::Prepass()
 		auto renderer = globals::game::renderer;
 		auto& reflections = renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
 		srvs.at(0) = reflections.SRV;
+		heldSRV = heldSkyIBLTexture->srv.get();
+		context->CSSetShaderResources(1, 1, &heldSRV);
 		uavs.at(0) = skyIBLTexture->uav.get();
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
@@ -393,7 +403,9 @@ void IBL::Prepass()
 		srvs.fill(nullptr);
 		uavs.fill(nullptr);
 		samplers.fill(nullptr);
+		heldSRV = nullptr;
 
+		context->CSSetShaderResources(1, 1, &heldSRV);
 		context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -408,6 +420,57 @@ void IBL::Prepass()
 	if (!interior) {
 		computedOutdoors = true;
 	}
+}
+
+void IBL::BeginSeamlessFade()
+{
+	// SeamlessSkyrim: taken over in one frame, the fresh IBL was a jump in the street's light some
+	// steps after the door. It fades in from what the street was lit with until now.
+	auto context = globals::d3d::context;
+	seamlessFade = 1.0f;
+	seamlessFadeFromNone = !computedOutdoors;
+	if (computedOutdoors) {
+		context->CopySubresourceRegion(heldEnvIBLTexture->resource.get(), 0, 0, 0, 0, envIBLTexture->resource.get(), 0, nullptr);
+		context->CopySubresourceRegion(heldSkyIBLTexture->resource.get(), 0, 0, 0, 0, skyIBLTexture->resource.get(), 0, nullptr);
+		return;
+	}
+
+	// Never outdoors before, IBL was off: the weather's ambient as an environment that gives the same
+	// light, and no sky. The factor undoes what GetEnvIBLColor multiplies by: EnvIBLScale and the
+	// ratio, lerp(1, 1 / factor, DALCAmount). Fully matched to the ambient there is none to undo.
+	const auto& ambient = globals::state->lastSharedData;
+	const float matched = settings.DALCAmount;
+	const float factor = matched < 1.0f && settings.EnvIBLScale * matched < 1.0f && settings.EnvIBLScale > 0.0f ?
+	                         (1.0f / settings.EnvIBLScale - matched) / (1.0f - matched) :
+	                         1.0f;
+	// The ambient's SH are of the light received, the texture's of the light around: the cosine lobe
+	// takes a third off the directional band. DiffuseIBLCS and the shaders both turn the direction
+	// around, hence the sign.
+	constexpr float kDirectional = -1.5f;
+	std::array<DirectX::PackedVector::XMHALF4, 3> env;
+	const std::array channels{ &ambient.AmbientSHR, &ambient.AmbientSHG, &ambient.AmbientSHB };
+	for (size_t i = 0; i < env.size(); ++i) {
+		const auto& sh = *channels[i];
+		env[i] = { sh.x * factor, sh.y * factor * kDirectional, sh.z * factor * kDirectional, sh.w * factor * kDirectional };
+	}
+	const std::array<DirectX::PackedVector::XMHALF4, 3> sky{};
+	const D3D11_BOX box{ 0, 0, 0, 3, 1, 1 };
+	context->UpdateSubresource(heldEnvIBLTexture->resource.get(), 0, &box, env.data(), sizeof(env), 0);
+	context->UpdateSubresource(heldSkyIBLTexture->resource.get(), 0, &box, sky.data(), sizeof(sky), 0);
+}
+
+void IBL::UpdateSeamlessFade()
+{
+	if (seamlessFade == 0.0f && seamlessFadeWritten == 0.0f)
+		return;
+	constexpr float kFadeSeconds = 2.0f;
+	const float weight = seamlessFade * seamlessFade * (3.0f - 2.0f * seamlessFade);
+	const DirectX::PackedVector::XMHALF4 texel{ weight, seamlessFadeFromNone ? 1.0f : 0.0f, 0.0f, 0.0f };
+	const D3D11_BOX box{ 3, 0, 0, 4, 1, 1 };
+	for (auto* held : { heldEnvIBLTexture, heldSkyIBLTexture })
+		globals::d3d::context->UpdateSubresource(held->resource.get(), 0, &box, &texel, sizeof(texel), 0);
+	seamlessFadeWritten = weight;
+	seamlessFade = std::max(0.0f, seamlessFade - *globals::game::deltaTime / kFadeSeconds);
 }
 
 void IBL::BindForPortal(bool a_outdoors)
@@ -429,7 +492,7 @@ void IBL::SetupResources()
 
 	{
 		D3D11_TEXTURE2D_DESC texDesc{
-			.Width = 3,
+			.Width = 4,
 			.Height = 1,
 			.MipLevels = 1,
 			.ArraySize = 1,
@@ -459,6 +522,14 @@ void IBL::SetupResources()
 		skyIBLTexture = new Texture2D(texDesc);
 		skyIBLTexture->CreateSRV(srvDesc);
 		skyIBLTexture->CreateUAV(uavDesc);
+
+		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		const std::array<DirectX::PackedVector::XMHALF4, 4> noFade{};
+		for (auto** held : { &heldEnvIBLTexture, &heldSkyIBLTexture }) {
+			*held = new Texture2D(texDesc);
+			(*held)->CreateSRV(srvDesc);
+			globals::d3d::context->UpdateSubresource((*held)->resource.get(), 0, nullptr, noFade.data(), sizeof(noFade), 0);
+		}
 	}
 
 	auto device = globals::d3d::device;

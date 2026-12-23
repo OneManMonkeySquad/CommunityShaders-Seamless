@@ -4,6 +4,10 @@
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 
 TextureCube<float4> EnvTexture : register(t0);
+// SeamlessSkyrim: the IBL held after walking out of an interior, faded out: SH in texels 0-2, its
+// weight in texel 3 (x, 0 but for the fade; y 1 if there was no IBL). Texel 3 of the result: the
+// weight of the light without IBL, for the specular (DeferredCompositeCS).
+Texture2D<float4> HeldIBL : register(t1);
 RWTexture2D<sh2> IBLTexture : register(u0);
 
 SamplerState LinearSampler : register(s0);
@@ -65,8 +69,11 @@ groupshared sh2 sharedB[TOTAL_SAMPLES];
 
 	// Only first thread writes the final accumulated result
 	if (groupIndex == 0) {
-		IBLTexture[int2(0, 0)] = sharedR[0];
-		IBLTexture[int2(1, 0)] = sharedG[0];
-		IBLTexture[int2(2, 0)] = sharedB[0];
+		const float2 heldWeight = HeldIBL.Load(int3(3, 0, 0)).xy;
+		const float held = heldWeight.x;
+		IBLTexture[int2(0, 0)] = lerp(sharedR[0], HeldIBL.Load(int3(0, 0, 0)), held);
+		IBLTexture[int2(1, 0)] = lerp(sharedG[0], HeldIBL.Load(int3(1, 0, 0)), held);
+		IBLTexture[int2(2, 0)] = lerp(sharedB[0], HeldIBL.Load(int3(2, 0, 0)), held);
+		IBLTexture[int2(3, 0)] = heldWeight.x * heldWeight.y;
 	}
 }
