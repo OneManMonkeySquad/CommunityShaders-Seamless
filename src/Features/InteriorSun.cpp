@@ -184,16 +184,6 @@ bool InteriorSun::IsInteriorWithSun(const RE::TESObjectCELL* cell)
 	return cell && cell->cellFlags.all(RE::TESObjectCELL::Flag::kIsInteriorCell, RE::TESObjectCELL::Flag::kShowSky, RE::TESObjectCELL::Flag::kUseSkyLighting, static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows));
 }
 
-bool InteriorSun::IsSeamlessStreetShape(const RE::BSRenderPass* pass) const
-{
-	using IsMerged_t = bool (*)(RE::BSGeometry*);
-	static const IsMerged_t isMergedShape = [] {
-		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
-		return module ? reinterpret_cast<IsMerged_t>(GetProcAddress(module, "SeamlessPortal_IsMergedShape")) : nullptr;
-	}();
-	return seamlessSun && isMergedShape && pass->geometry && isMergedShape(pass->geometry);
-}
-
 RE::TESWorldSpace* InteriorSun::GetWorldSpace::thunk(RE::TES* tes)
 {
 	if (const auto cell = tes->interiorCell)

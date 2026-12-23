@@ -233,11 +233,11 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	vsout.PreviousWorldPosition = mul(PreviousWorld, previousMsPosition).xyz;
 
 #		ifdef GRASS_LIGHTING
-	vsout.VertexNormal.xyz = mul(world3x3, input.Normal.xyz * 2.0 - 1.0);
+	vsout.VertexNormal.xyz = mul((float3x3)World, mul(world3x3, input.Normal.xyz * 2.0 - 1.0));
 	vsout.VertexNormal.w = GetCanopyHeight(input, Permutation::GrassCanopyHeight);
-	vsout.ClumpNormal = GetClumpNormal(input, world3x3, Permutation::GrassCanopyHeight);
+	vsout.ClumpNormal = mul((float3x3)World, GetClumpNormal(input, world3x3, Permutation::GrassCanopyHeight));
 #		else
-	float3 instanceNormal = float3(input.InstanceData2.z, input.InstanceData3.zw);
+	float3 instanceNormal = mul((float3x3)World, float3(input.InstanceData2.z, input.InstanceData3.zw));
 	vsout.DirLightAngle = dot(DirLightDirection.xyz, instanceNormal);
 #			ifndef GRASS_OPTIMIZATIONS
 	vsout.ViewSpacePosition = mul(WorldView, msPosition).xyz;
@@ -463,6 +463,24 @@ float GetLODBrightness(float tier)
 #	define LinearSampler SampBaseSampler
 
 #	include "Common/ShadowSampling.hlsli"
+
+// SeamlessSkyrim: with the street merged into an interior, all grass is the street's (none grows
+// indoors): lit by the street's sun and ambient as its ground is (Lighting.hlsl), and masked at the
+// doorway, or it stood in the room wherever that reaches further than the house does outside.
+bool SeamlessStreetGrass()
+{
+	return SharedData::SeamlessParams().w > 0 && SharedData::SeamlessRemoteDirColor(0).w > 0;
+}
+
+float3 SeamlessGrassSunDirection()
+{
+	return SeamlessStreetGrass() ? SharedData::SeamlessRemoteDirDirection(0).xyz : SharedData::DirLightDirection.xyz;
+}
+
+float3 SeamlessGrassAmbient(float3 ambient, float3 normal)
+{
+	return SeamlessStreetGrass() ? SharedData::SeamlessRemoteAmbientFor(normal, 0) * SharedData::SeamlessRemoteDirDirection(0).w : ambient;
+}
 #	ifdef GRASS_LIGHTING
 #		if defined(TRUE_PBR)
 cbuffer PerMaterial : register(b1)
@@ -507,6 +525,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		discard;
 #			endif
 #			if defined(RENDER_DEPTH)
+	// The depth pass leaves out what is masked below, or masked grass still hid the room's floor behind it.
+	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : 0))
+		discard;
 #				ifdef GRASS_OPTIMIZATIONS
 	psout.PS.xyz = input.HPosition.zzz;
 #				else
@@ -521,6 +542,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 	return psout;
 #			else
+	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : 0))
+		discard;
 	psout.MotionVectors = MotionBlur::GetSSMotionVector(float4(input.WorldPosition, 1), float4(input.PreviousWorldPosition, 1));
 
 	float3 viewDirection = -normalize(input.WorldPosition.xyz);
@@ -644,7 +667,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 viewPosition = mul(FrameBuffer::CameraView, float4(input.WorldPosition.xyz, 1)).xyz;
 	float2 screenUV = FrameBuffer::ViewToUV(viewPosition);
 	float screenNoise = Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount);
-	float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz);
+	float3 dirLightColor = Color::DirectionalLight(SeamlessStreetGrass() ? SharedData::SeamlessRemoteDirColor(0).xyz : SharedData::DirLightColor.xyz);
 
 #				if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled)
@@ -666,7 +689,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 
 	float4 shadowColor = TexShadowMaskSampler.Load(int3(input.HPosition.xy, 0));
-	float dirDetailedShadow = SharedData::InInterior ? 1.0 : shadowColor.x;
+	float dirDetailedShadow = SharedData::InInterior && !SeamlessStreetGrass() ? 1.0 : shadowColor.x;
 
 	float dirSoftShadow = dirDetailedShadow;
 	float skylightingShadowVisibility = 1.0;
@@ -702,7 +725,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (!SharedData::InInterior)
 #					endif
 		dirFrontContactShadow = ScreenSpaceShadows::GetThinSurfaceScreenSpaceShadow(input.HPosition.xyz, screenUV, screenNoise,
-			dot(faceNormal, SharedData::DirLightDirection.xyz));
+			dot(faceNormal, SeamlessGrassSunDirection()));
 #				endif  // SCREEN_SPACE_SHADOWS
 
 #				if defined(SNOW_COVER)
@@ -721,20 +744,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	PBR::CacheFuzzLTC(material.Fuzz, normal, viewDirection, grassNdotV);
 
 	float canopyVisibility = GrassLighting::GetCanopyVisibility(input.VertexNormal.w);
-	float dirClumpVisibility = canopyVisibility * (sphereNormal ? 1.0 : GrassLighting::GetClumpLightVisibility(clumpNormal, SharedData::DirLightDirection.xyz));
+	float dirClumpVisibility = canopyVisibility * (sphereNormal ? 1.0 : GrassLighting::GetClumpLightVisibility(clumpNormal, SeamlessGrassSunDirection()));
 	dirDetailedShadow = ColorManagement::SceneColor::ScaleByLinear(dirDetailedShadow * dirFrontContactShadow, dirClumpVisibility);
 	dirSoftShadow = ColorManagement::SceneColor::ScaleByLinear(dirSoftShadow, dirClumpVisibility);
 
 	float wrap = saturate(SharedData::grassLightingSettings.PBRWrappedLightingAmount);
 	DirectLightingOutput totalLighting = (DirectLightingOutput)0;
 	DirectContext dirContext = CreateDirectLightingContext(normal, normal, vertexNormal, viewDirection, viewDirection,
-		SharedData::DirLightDirection.xyz, SharedData::DirLightDirection.xyz, dirLightColor, dirDetailedShadow, dirSoftShadow);
+		SeamlessGrassSunDirection(), SeamlessGrassSunDirection(), dirLightColor, dirDetailedShadow, dirSoftShadow);
 	dirContext.frontTransmissionVisibility = dirFrontContactShadow;
 	dirContext.lightDisk = LightDisk::DirectionalSource();
 	DirectLightingOutput dirOutput;
 	PBR::GetDirectLightInputThinSurface(dirOutput, dirContext, material, grassSurface, pbrDetail, wrap);
 #				if defined(WETNESS_EFFECTS)
-	dirOutput.transmission *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, SharedData::DirLightDirection.xyz, dirLightColor, dirDetailedShadow, dirOutput.diffuse, dirOutput.specular, wetnessDirectSpecularColor, dirContext.lightDisk);
+	dirOutput.transmission *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, SeamlessGrassSunDirection(), dirLightColor, dirDetailedShadow, dirOutput.diffuse, dirOutput.specular, wetnessDirectSpecularColor, dirContext.lightDisk);
 #				endif
 	totalLighting.diffuse += dirOutput.diffuse;
 	totalLighting.specular += dirOutput.specular;
@@ -798,9 +821,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 
 	float3 directColor = totalLighting.diffuse + totalLighting.transmission;
-	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
+	float3 directionalAmbientColor = Color::Ambient(max(0, SeamlessGrassAmbient(SharedData::GetAmbient(normal), normal)));
 #				if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL)
+	if (SeamlessStreetGrass() && SharedData::SeamlessStreetIBL())
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal);
+	else if (SharedData::iblSettings.EnableIBL && !SeamlessStreetGrass())
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #				endif
 	directionalAmbientColor += ShadowSampling::GetCloudScatterLighting(cloudScatterColor, cloudScatter, normal);
@@ -922,6 +947,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if ((diffuseAlpha - AlphaTestRefRS) < 0)
 		discard;
 
+	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : 0))
+		discard;
 #				ifdef GRASS_OPTIMIZATIONS
 	// SV_POSITION.z already contains rasterized depth.
 	psout.PS.xyz = input.HPosition.zzz;
@@ -955,6 +982,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		specColor = TexBaseSampler.SampleBias(SampBaseSampler, float2(input.TexCoord.x, 0.5 + input.TexCoord.y * 0.5), SharedData::MipBias);
 #				endif
 
+	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : 0))
+		discard;
 	psout.MotionVectors = MotionBlur::GetSSMotionVector(float4(input.WorldPosition, 1), float4(input.PreviousWorldPosition, 1));
 
 	float3 viewDirection = -normalize(input.WorldPosition.xyz);
@@ -1041,7 +1070,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	WetnessEffects::ApplySurfaceWetnessAlbedo(baseColor.xyz, wetnessState, wetnessPorosity);
 #				endif
 
-	float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz);
+	float3 dirLightColor = Color::DirectionalLight(SeamlessStreetGrass() ? SharedData::SeamlessRemoteDirColor(0).xyz : SharedData::DirLightColor.xyz);
 	float3 dirLightColorMultiplier = 1;
 
 #				if defined(EXP_HEIGHT_FOG)
@@ -1057,7 +1086,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #				endif
 
-	float dirNdotL = dot(normal, SharedData::DirLightDirection.xyz);
+	float dirNdotL = dot(normal, SeamlessGrassSunDirection());
 	const float2 lightDisk = LightDisk::DirectionalSource();
 
 	float4 shadowColor = TexShadowMaskSampler.Load(int3(input.HPosition.xy, 0));
@@ -1071,7 +1100,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	dirLightColor *= WaterEffects::ComputeCaustics(SharedData::GetWaterData(input.WorldPosition.xyz), input.WorldPosition.xyz, input.HPosition.xy);
 #				endif
 
-	float dirShadow = SharedData::InInterior ? 1.0 : shadowColor.x;
+	float dirShadow = SharedData::InInterior && !SeamlessStreetGrass() ? 1.0 : shadowColor.x;
 	float dirFrontContactShadow = 1.0;
 	float2 dirTransmissionShadow = dirShadow;
 
@@ -1082,7 +1111,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (!SharedData::InInterior)
 #					endif
 		dirFrontContactShadow = ScreenSpaceShadows::GetThinSurfaceScreenSpaceShadow(input.HPosition.xyz, screenUV, screenNoise,
-			dot(faceNormal, SharedData::DirLightDirection.xyz));
+			dot(faceNormal, SeamlessGrassSunDirection()));
 #				endif  // SCREEN_SPACE_SHADOWS
 
 	float3 diffuseColor = 0;
@@ -1109,7 +1138,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	dirTransmissionShadow = min(dirTransmissionShadow, dirShadow);
 
 	float canopyVisibility = GrassLighting::GetCanopyVisibility(input.VertexNormal.w);
-	float dirClumpVisibility = canopyVisibility * (useClumpOcclusion ? GrassLighting::GetClumpLightVisibility(clumpNormal, SharedData::DirLightDirection.xyz) : 1.0);
+	float dirClumpVisibility = canopyVisibility * (useClumpOcclusion ? GrassLighting::GetClumpLightVisibility(clumpNormal, SeamlessGrassSunDirection()) : 1.0);
 	float dirDetailedShadow = ColorManagement::SceneColor::ScaleByLinear(dirShadow * dirFrontContactShadow, dirClumpVisibility);
 	dirTransmissionShadow.x = ColorManagement::SceneColor::ScaleByLinear(dirTransmissionShadow.x * dirFrontContactShadow, dirClumpVisibility);
 	dirTransmissionShadow.y = ColorManagement::SceneColor::ScaleByLinear(dirTransmissionShadow.y, dirClumpVisibility);
@@ -1143,9 +1172,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				else
 	if (complex)
 #				endif
-		dirSpecularColor = dirDetailedShadow * GrassLighting::GetLightSpecularInput(SharedData::DirLightDirection.xyz, viewDirection, specularNormal, dirLightColor, SharedData::grassLightingSettings.Glossiness, lightDisk) * Color::BRDFScale;
+		dirSpecularColor = dirDetailedShadow * GrassLighting::GetLightSpecularInput(SeamlessGrassSunDirection(), viewDirection, specularNormal, dirLightColor, SharedData::grassLightingSettings.Glossiness, lightDisk) * Color::BRDFScale;
 #				if defined(WETNESS_EFFECTS)
-	transmissionRadiance *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, SharedData::DirLightDirection.xyz, dirLightColor, dirDetailedShadow * Color::PBRLightingCompensation * Color::PBRLightingScale, dirDiffuseColor, dirSpecularColor, wetnessDirectSpecularColor, lightDisk);
+	transmissionRadiance *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, SeamlessGrassSunDirection(), dirLightColor, dirDetailedShadow * Color::PBRLightingCompensation * Color::PBRLightingScale, dirDiffuseColor, dirSpecularColor, wetnessDirectSpecularColor, lightDisk);
 #				endif
 	lightsDiffuseColor = dirDiffuseColor;
 	lightsSpecularColor += dirSpecularColor;
@@ -1217,10 +1246,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	diffuseColor += lightsDiffuseColor;
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
+	float3 directionalAmbientColor = Color::Ambient(max(0, SeamlessGrassAmbient(SharedData::GetAmbient(normal), normal)));
 
 #				if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL)
+	if (SeamlessStreetGrass() && SharedData::SeamlessStreetIBL())
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal);
+	else if (SharedData::iblSettings.EnableIBL && !SeamlessStreetGrass())
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #				endif
 
@@ -1329,6 +1360,8 @@ PS_OUTPUT main(PS_INPUT input)
 		discard;
 	}
 
+	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : 0))
+		discard;
 #			ifdef GRASS_OPTIMIZATIONS
 	psout.PS.xyz = input.HPosition.zzz;
 #			else
@@ -1352,6 +1385,9 @@ PS_OUTPUT main(PS_INPUT input)
 	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
 		input.Color.xyz = 1;
 
+	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : 0))
+		discard;
+
 	float3 viewPosition = mul(FrameBuffer::CameraView, float4(input.WorldPosition.xyz, 1)).xyz;
 	float2 screenUV = FrameBuffer::ViewToUV(viewPosition);
 	float screenNoise = Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount);
@@ -1366,7 +1402,7 @@ PS_OUTPUT main(PS_INPUT input)
 	if (SharedData::physSkyData.enabled)
 		sunColor = SharedData::DirLightColor.xyz;
 #			endif
-	float3 dirLightColor = Color::DirectionalLight(sunColor);
+	float3 dirLightColor = Color::DirectionalLight(SeamlessStreetGrass() ? SharedData::SeamlessRemoteDirColor(0).xyz : sunColor);
 	float3 cloudScatterColor = dirLightColor;
 	float cloudScatter = 0.0;
 
@@ -1388,7 +1424,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float dirDetailedShadow = 1.0;
 
-	if (!SharedData::InInterior)
+	if (!SharedData::InInterior || SeamlessStreetGrass())
 		dirDetailedShadow = shadowColor.x;
 
 #			if defined(SCREEN_SPACE_SHADOWS)
@@ -1472,10 +1508,12 @@ PS_OUTPUT main(PS_INPUT input)
 	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal);
 #			endif  // SKYLIGHTING
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, AmbientColor.xyz));
+	float3 directionalAmbientColor = Color::Ambient(max(0, SeamlessGrassAmbient(AmbientColor.xyz, normal)));
 
 #			if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL)
+	if (SeamlessStreetGrass() && SharedData::SeamlessStreetIBL())
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal);
+	else if (SharedData::iblSettings.EnableIBL && !SeamlessStreetGrass())
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #			endif
 
