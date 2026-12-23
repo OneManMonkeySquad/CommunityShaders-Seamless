@@ -101,6 +101,17 @@ public:
 	bool lastPrepassInterior = false;
 	bool seamlessHold = false;
 	uint seamlessHoldFrames = 0;
+	// SeamlessSkyrim: DiffuseIBLCS blends the fresh IBL with these (its HeldIBL), all of it while held,
+	// less and less for two seconds after.
+	Texture2D* heldEnvIBLTexture = nullptr;
+	Texture2D* heldSkyIBLTexture = nullptr;
+	// What is left of the fade, 1 to 0, and the weight the textures hold now.
+	float seamlessFade = 0.0f;
+	float seamlessFadeWritten = 0.0f;
+	// It fades in from no IBL at all (loaded indoors, never been out).
+	bool seamlessFadeFromNone = false;
+	void BeginSeamlessHold();
+	void UpdateSeamlessFade();
 
 	/** @brief Builds the GPU constant-buffer data, forcing EnableIBL off when IsDisabledForCurrentScene(). */
 	PerFrame GetCommonBufferData() const;
