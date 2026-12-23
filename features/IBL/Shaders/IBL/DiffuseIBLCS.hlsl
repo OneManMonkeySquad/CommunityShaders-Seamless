@@ -5,6 +5,11 @@
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 
 TextureCube<float4> EnvTexture : register(t0);
+// SeamlessSkyrim: what the light is blended with after walking out of an interior: the IBL held, SH
+// in texels 0-2, and in texel 3 its weight (x, 0 but for the hold and the fade), or with y the light
+// there is without IBL, z times the weather's ambient. Texel 4 of the result: the weight of that
+// light, for the specular (DeferredCompositeCS).
+Texture2D<float4> HeldIBL : register(t1);
 RWTexture2D<sh2> IBLTexture : register(u0);
 
 SamplerState LinearSampler : register(s0);
@@ -46,6 +51,19 @@ groupshared sh2 sharedB[TOTAL_SAMPLES];
 		}
 	}
 
+	const float3 heldParams = HeldIBL.Load(int3(3, 0, 0)).xyz;
+	const float withoutIBL = heldParams.x * heldParams.y;
+	[branch] if (withoutIBL > 0.0)
+	{
+		// The ambient is light received: the cosine lobe took a third off its directional band.
+		const float3 heldDir = SphericalHarmonics::GetUniformSphereSample((az + 0.5) * rcpAxisSampleCount, (ze + 0.5) * rcpAxisSampleCount);
+		const sh2 heldSH = SphericalHarmonics::Evaluate(heldDir) * float4(1.0, 1.5, 1.5, 1.5) * (4.0 * Math::PI * rcpAxisSampleCount * rcpAxisSampleCount);
+		const float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(-heldDir))) * heldParams.z;
+		contributionR = lerp(contributionR, heldSH * ambient.r, withoutIBL);
+		contributionG = lerp(contributionG, heldSH * ambient.g, withoutIBL);
+		contributionB = lerp(contributionB, heldSH * ambient.b, withoutIBL);
+	}
+
 	// Store each thread's contribution in shared memory
 	sharedR[groupIndex] = contributionR;
 	sharedG[groupIndex] = contributionG;
@@ -67,16 +85,21 @@ groupshared sh2 sharedB[TOTAL_SAMPLES];
 
 	// Only first thread writes the final accumulated result
 	if (groupIndex == 0) {
-		IBLTexture[int2(0, 0)] = sharedR[0];
-		IBLTexture[int2(1, 0)] = sharedG[0];
-		IBLTexture[int2(2, 0)] = sharedB[0];
+		const float held = heldParams.x - withoutIBL;
+		const sh2 shR = lerp(sharedR[0], HeldIBL.Load(int3(0, 0, 0)), held);
+		const sh2 shG = lerp(sharedG[0], HeldIBL.Load(int3(1, 0, 0)), held);
+		const sh2 shB = lerp(sharedB[0], HeldIBL.Load(int3(2, 0, 0)), held);
+		IBLTexture[int2(0, 0)] = shR;
+		IBLTexture[int2(1, 0)] = shG;
+		IBLTexture[int2(2, 0)] = shB;
+		IBLTexture[int2(4, 0)] = withoutIBL;
 
 		// Texel 3 caches the DALC-to-IBL ratio for later lighting passes.
 		float3 dalcReference = Color::Ambient(SharedData::GetAmbient(0.0f));
 		float3 iblReference = float3(
-								  SphericalHarmonics::SHHallucinateZH3Irradiance(sharedR[0], 0.0f),
-								  SphericalHarmonics::SHHallucinateZH3Irradiance(sharedG[0], 0.0f),
-								  SphericalHarmonics::SHHallucinateZH3Irradiance(sharedB[0], 0.0f)) /
+								  SphericalHarmonics::SHHallucinateZH3Irradiance(shR, 0.0f),
+								  SphericalHarmonics::SHHallucinateZH3Irradiance(shG, 0.0f),
+								  SphericalHarmonics::SHHallucinateZH3Irradiance(shB, 0.0f)) /
 		                      Math::PI;
 
 		float3 iblRatio;
