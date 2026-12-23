@@ -613,6 +613,12 @@ float3 GetLightingShadow(float3 color, float3 worldPosition, float2 screenPositi
 
 PS_OUTPUT main(PS_INPUT input)
 {
+	// SeamlessSkyrim: masked at the merged doorways, as in Lighting.hlsl. A room is often bigger than
+	// the house around it: its light beams stood in the street. By the shape's own position: effects
+	// have no depth prepass to agree with.
+	if (SharedData::SeamlessMasks(input.Position, input.WorldPosition.xyz, false, SEAMLESS_TAG))
+		discard;
+
 	PS_OUTPUT psout = (PS_OUTPUT)0;
 
 	float4 fogMul = 1;
