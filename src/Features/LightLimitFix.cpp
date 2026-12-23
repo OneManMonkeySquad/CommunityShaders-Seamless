@@ -424,7 +424,7 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		int                                     room;  // merged behind that door; -1: the portal pass
 		uint32_t                                frame;
 		eastl::vector<LightData>                lights;  // converted, lodDimmer applied, shadow flag dropped
-		eastl::vector<RE::NiPointer<RE::BSLight>> sources;  // held: SeamlessSkyrim may drop a light between passes
+		eastl::vector<RE::BSLight*>             sources;  // held in seamlessHeldLights
 		// Where each light is and how far it reaches, side by side: the reach test below runs for
 		// every light and every shape, and following each light's pointers to its position was
 		// most of its cost.
@@ -504,7 +504,8 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 			// Drop the shadow flags so the shader doesn't sample a shadow mask.
 			light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 			cached->lights.push_back(light);
-			cached->sources.emplace_back(a_light);
+			seamlessHeldLights.emplace_back(a_light);
+			cached->sources.push_back(seamlessHeldLights.back().get());
 			const auto& at = niLight->world.translate;
 			cached->reach.push_back({ at.x, at.y, at.z, light.radius });
 		};
@@ -527,7 +528,7 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		if (dx * dx + dy * dy + dz * dz >= within * within)
 			continue;
 		const float distance = std::sqrt(dx * dx + dy * dy + dz * dz) - bound.radius;
-		auto*       source = cached->sources[i].get();
+		auto*       source = cached->sources[i];
 		auto*       niLight = source->light.get();
 		LightData   light = cached->lights[i];
 		// No shadow maps exist for this view. A shadow-casting light (Lux puts strong ones above
