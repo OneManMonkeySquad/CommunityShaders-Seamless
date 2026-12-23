@@ -243,6 +243,9 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	endif
 
 #	if defined(IBL)
+		// SeamlessSkyrim: how much of the light without IBL is left while it fades in after the first
+		// walk out of an interior (DiffuseIBLCS).
+		const float seamlessWithoutIBL = SharedData::iblSettings.EnableIBL ? ImageBasedLighting::SkyIBLTexture.Load(int3(3, 0, 0)).x : 1.0;
 		[branch] if (SharedData::iblSettings.EnableIBL)
 		{
 			float3 envSpecular;
@@ -261,7 +264,8 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 
 			finalIrradiance = envSpecular + skySpecular;
 		}
-		else
+		const float3 seamlessIBLIrradiance = finalIrradiance;
+		[branch] if (seamlessWithoutIBL > 0.0)
 #	endif
 		{
 			// Fallback without IBL: normalize-by-luminance with DALC
@@ -294,6 +298,9 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 			finalIrradiance = Color::IrradianceToLinear(specularIrradiance);
 #	endif
 		}
+#	if defined(IBL)
+		finalIrradiance = lerp(seamlessIBLIrradiance, finalIrradiance, seamlessWithoutIBL);
+#	endif
 
 #	if defined(SSGI)
 		float3 ssgiIlSpecular;

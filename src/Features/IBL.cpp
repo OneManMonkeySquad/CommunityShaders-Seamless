@@ -507,13 +507,17 @@ void IBL::Prepass()
 	// player's weapon were dark for a few frames, and the street changed from how it looked through
 	// the doorway. It keeps the light it had there until the environment cubemap has been captured
 	// outdoors twice and the reflections' six faces once (at most a second): the IBL of the last time
-	// outdoors, or none after loading a game indoors (GetCommonBufferData).
+	// outdoors, or none after loading a game indoors (GetCommonBufferData). Then the fresh one fades
+	// in: taken over in one frame, the street's light jumped some steps after the door.
 	{
 		const bool interior = Util::IsInterior();
 		if (seamlessSpaceChanged.exchange(false)) {
 			validFaces = 0;
 			seamlessHold = lastPrepassInterior && !interior;
 			seamlessHoldFrames = 0;
+			seamlessFade = 0.0f;
+			if (seamlessHold)
+				BeginSeamlessHold();
 		}
 		lastPrepassInterior = interior;
 		constexpr uint kMaxHoldFrames = 60;
@@ -532,15 +536,7 @@ void IBL::Prepass()
 	if (IsDisabledForCurrentScene())
 		return;
 
-	if (seamlessHold && computedOutdoors) {
-		const D3D11_BOX env{ 0, 0, 0, 3, 1, 1 };
-		const D3D11_BOX sky{ 0, 1, 0, 3, 2, 1 };
-		context->CopySubresourceRegion(envIBLTexture->resource.get(), 0, 0, 0, 0, outdoorIBLTexture->resource.get(), 0, &env);
-		context->CopySubresourceRegion(skyIBLTexture->resource.get(), 0, 0, 0, 0, outdoorIBLTexture->resource.get(), 0, &sky);
-		ID3D11ShaderResourceView* views[2]{ envIBLTexture->srv.get(), skyIBLTexture->srv.get() };
-		context->PSSetShaderResources(76, 2, views);
-		return;
-	}
+	UpdateSeamlessFade();
 
 	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
 
@@ -558,6 +554,11 @@ void IBL::Prepass()
 
 	auto* diffuseIBLShader = GetDiffuseIBLCS();
 	dynamicIBLValid = diffuseIBLShader != nullptr;
+
+	ID3D11ShaderResourceView* heldSRV = heldEnvIBLTexture->srv.get();
+	context->CSSetShaderResources(1, 1, &heldSRV);
+	// SeamlessSkyrim: DiffuseIBLCS reads the weather's ambient while fading in from no IBL.
+	globals::state->BindSharedDataCS(context);
 
 	// IBL - Environment cubemap SH projection (skip for DALC-based modes that don't use EnvIBL)
 	if (GetEffectiveDALCMode(settings) < kDALCPlusSkyMode) {
@@ -585,6 +586,8 @@ void IBL::Prepass()
 		const auto& reflections = globals::game::renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
 		srvs.at(0) = validFaces == kAllCubeFaces ? reflectionRadiance->srv.get() : Util::AsReal(reflections.SRV);
 		uavs.at(0) = skyIBLTexture->uav.get();
+		heldSRV = heldSkyIBLTexture->srv.get();
+		context->CSSetShaderResources(1, 1, &heldSRV);
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -600,7 +603,9 @@ void IBL::Prepass()
 		srvs.fill(nullptr);
 		uavs.fill(nullptr);
 		samplers.fill(nullptr);
+		heldSRV = nullptr;
 
+		context->CSSetShaderResources(1, 1, &heldSRV);
 		context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -621,6 +626,45 @@ void IBL::Prepass()
 		context->CopySubresourceRegion(outdoorIBLTexture->resource.get(), 0, 0, 1, 0, skyIBLTexture->resource.get(), 0, nullptr);
 		computedOutdoors = true;
 	}
+}
+
+void IBL::BeginSeamlessHold()
+{
+	seamlessFade = 1.0f;
+	seamlessFadeFromNone = !computedOutdoors;
+	if (!computedOutdoors)
+		return;
+	const D3D11_BOX env{ 0, 0, 0, 3, 1, 1 };
+	const D3D11_BOX sky{ 0, 1, 0, 3, 2, 1 };
+	auto* context = globals::d3d::context;
+	context->CopySubresourceRegion(heldEnvIBLTexture->resource.get(), 0, 0, 0, 0, outdoorIBLTexture->resource.get(), 0, &env);
+	context->CopySubresourceRegion(heldSkyIBLTexture->resource.get(), 0, 0, 0, 0, outdoorIBLTexture->resource.get(), 0, &sky);
+}
+
+void IBL::UpdateSeamlessFade()
+{
+	if (seamlessFade == 0.0f && seamlessFadeWritten == 0.0f)
+		return;
+	// From no IBL, the environment DiffuseIBLCS makes of the weather's ambient has to give that same
+	// ambient: undo what GetEnvIBLColor multiplies it by, EnvIBLScale and the ratio, which is
+	// lerp(1, 1 / factor, DALCAmount). Fully matched to the ambient there is nothing to undo.
+	const auto  data = GetCommonBufferData();
+	const float matched = data.DALCAmount;
+	const float factor = matched < 1.0f && data.EnvIBLScale * matched < 1.0f && data.EnvIBLScale > 0.0f ?
+	                         (1.0f / data.EnvIBLScale - matched) / (1.0f - matched) :
+	                         1.0f;
+	constexpr float kFadeSeconds = 2.0f;
+	const float weight = seamlessFade * seamlessFade * (3.0f - 2.0f * seamlessFade);
+	const float fromNone = seamlessFadeFromNone ? 1.0f : 0.0f;
+	const DirectX::PackedVector::XMHALF4 env{ weight, fromNone, factor, 0.0f };
+	const DirectX::PackedVector::XMHALF4 sky{ weight, fromNone, 0.0f, 0.0f };
+	const D3D11_BOX box{ 3, 0, 0, 4, 1, 1 };
+	auto* context = globals::d3d::context;
+	context->UpdateSubresource(heldEnvIBLTexture->resource.get(), 0, &box, &env, sizeof(env), 0);
+	context->UpdateSubresource(heldSkyIBLTexture->resource.get(), 0, &box, &sky, sizeof(sky), 0);
+	seamlessFadeWritten = weight;
+	if (!seamlessHold)
+		seamlessFade = std::max(0.0f, seamlessFade - *globals::game::deltaTime / kFadeSeconds);
 }
 
 void IBL::SetupResources()
@@ -657,7 +701,7 @@ void IBL::SetupResources()
 
 	{
 		D3D11_TEXTURE2D_DESC texDesc{
-			.Width = 3,
+			.Width = 4,
 			.Height = 1,
 			.MipLevels = 1,
 			.ArraySize = 1,
@@ -692,6 +736,16 @@ void IBL::SetupResources()
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		outdoorIBLTexture = new Texture2D(texDesc, "IBL::OutdoorIBL");
 		outdoorIBLTexture->CreateSRV(srvDesc);
+
+		texDesc.Width = 4;
+		texDesc.Height = 1;
+		heldEnvIBLTexture = new Texture2D(texDesc, "IBL::HeldEnvIBL");
+		heldSkyIBLTexture = new Texture2D(texDesc, "IBL::HeldSkyIBL");
+		const std::array<DirectX::PackedVector::XMHALF4, 4> noFade{};
+		for (auto* held : { heldEnvIBLTexture, heldSkyIBLTexture }) {
+			held->CreateSRV(srvDesc);
+			globals::d3d::context->UpdateSubresource(held->resource.get(), 0, nullptr, noFade.data(), sizeof(noFade), 0);
+		}
 	}
 
 	auto device = globals::d3d::device;
