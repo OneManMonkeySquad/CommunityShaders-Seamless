@@ -8,6 +8,7 @@
 #include "PhysicalLensPresets.h"
 #include "PhysicalLensZoom.h"
 #include "PostProcessFeature.h"
+#include "Utils/StagingReadbackRing.h"
 
 struct PhysicalLens : PostProcessFeature
 {
@@ -91,10 +92,9 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> focusCS;
 	std::unique_ptr<Texture2D> focusTexture, previousFocus;
 	std::unique_ptr<ConstantBuffer> focusParameters;
-	std::array<winrt::com_ptr<ID3D11Texture2D>, 3> focusReadback;
-	std::array<bool, 3> focusPending{};
-	std::array<unsigned, 3> focusFrames{};
-	unsigned lastFocusFrame = ~0u, completedFocusFrame = 0;
+	Util::StagingReadbackRing<ID3D11Texture2D, 3> focusReadback;
+	unsigned lastFocusFrame = ~0u;
+	uint64_t completedFocusFrame = 0;
 	float resolvedFocusM = 10;
 	PhysicalLensOptics::Model cachedLens{};
 	int cachedPreset = -1;
@@ -110,14 +110,12 @@ private:
 	std::unique_ptr<ConstantBuffer> parameters;
 	std::unique_ptr<StructuredBuffer> candidates, regions, sources, rays, paths, jobs, bundles, pupils;
 	std::unique_ptr<StructuredBuffer> planTable, planStatus, planRequests;
-	winrt::com_ptr<ID3D11Buffer> planArguments;
-	winrt::com_ptr<ID3D11UnorderedAccessView> planArgumentsUAV;
+	std::unique_ptr<Buffer> planArguments;
 	winrt::com_ptr<ID3D11ComputeShader> requestPlansCS, bakePlansCS;
 	bool planningValid = false;
 	float plannedSensorWidth = 0, plannedSensorHeight = 0;
-	winrt::com_ptr<ID3D11Buffer> indirect, splatIndices;
-	winrt::com_ptr<ID3D11UnorderedAccessView> indirectUAV;
-	winrt::com_ptr<ID3D11ShaderResourceView> indirectSRV;
+	std::unique_ptr<Buffer> indirect;
+	winrt::com_ptr<ID3D11Buffer> splatIndices;
 	std::unique_ptr<Texture2D> output, blueViolet;
 	std::array<std::unique_ptr<Texture2D>, 3> areaLayers;
 	std::array<std::unique_ptr<ConstantBuffer>, 9> areaParameters;
@@ -154,9 +152,7 @@ private:
 	std::array<std::unique_ptr<Texture2D>, 3> waveTextures;
 	std::unique_ptr<Texture2D> waveMax, waveRadiance;
 	std::unique_ptr<StructuredBuffer> waveWorkTiles;
-	winrt::com_ptr<ID3D11Buffer> waveDispatch;
-	winrt::com_ptr<ID3D11UnorderedAccessView> waveDispatchUAV;
-	winrt::com_ptr<ID3D11ShaderResourceView> waveDispatchSRV;
+	std::unique_ptr<Buffer> waveDispatch;
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 7> waveMaxMipSRVs;
 	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 7> waveMaxMipUAVs;
 	std::unique_ptr<StructuredBuffer> waveKernel, waveSources, waveTiles;

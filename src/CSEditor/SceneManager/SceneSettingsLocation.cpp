@@ -94,6 +94,21 @@ const char* SceneSettingsManager::GetLocationTargetTypeName(LocationTargetType t
 
 const std::vector<SceneSettingsManager::LocationTarget>& SceneSettingsManager::GetCurrentLocationTargets() const
 {
+	GetCurrentLocationTargetKeys();
+	if (!locationTargetsDescribed) {
+		const auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(cachedTargetCellId);
+		const auto cocCode = cell ? Util::GetFormEditorID(cell) : std::string{};
+		for (auto& target : cachedLocationTargets)
+			DescribeLocationTarget(target, RE::TESForm::LookupByID(target.formId), cocCode);
+		locationTargetsDescribed = true;
+		if (cachedLocationCatalog)
+			IncludeLocationTargets(*cachedLocationCatalog, cachedLocationTargets);
+	}
+	return cachedLocationTargets;
+}
+
+const std::vector<SceneSettingsManager::LocationTarget>& SceneSettingsManager::GetCurrentLocationTargetKeys() const
+{
 	auto* player = RE::PlayerCharacter::GetSingleton();
 	auto* cell = player ? player->GetParentCell() : nullptr;
 	if (!player || !cell) {
@@ -116,21 +131,40 @@ const std::vector<SceneSettingsManager::LocationTarget>& SceneSettingsManager::G
 		cachedTargetCellId == cellId && cachedTargetRegionId == regionId)
 		return cachedLocationTargets;
 
-	cachedLocationTargets = BuildLocationTargetChain(location, cell);
+	cachedLocationTargets = BuildLocationTargetChain(location, cell, false);
+	locationTargetsDescribed = false;
 	cachedTargetRegionId = regionId;
 	cachedTargetLocationId = locationId;
 	cachedTargetCellId = cellId;
 	locationTargetsCached = true;
-	if (cachedLocationCatalog)
-		IncludeLocationTargets(*cachedLocationCatalog, cachedLocationTargets);
 	return cachedLocationTargets;
 }
 
 std::vector<SceneSettingsManager::LocationTarget> SceneSettingsManager::GetAuthoredLocationTargets() const
 {
+	return CollectLocationTargets(true);
+}
+
+std::vector<SceneSettingsManager::LocationTarget> SceneSettingsManager::GetPresetLocationTargets() const
+{
+	return CollectLocationTargets(false);
+}
+
+size_t SceneSettingsManager::GetPresetLocationCount() const
+{
+	return static_cast<size_t>(std::ranges::count_if(locationSceneConfigs, [](const auto& item) { return !item.second.userAuthored; }));
+}
+
+bool SceneSettingsManager::IsLocationTargetListed(LocationTargetType type, std::string_view formKey) const
+{
+	return FindLocationConfig(type, formKey) != nullptr;
+}
+
+std::vector<SceneSettingsManager::LocationTarget> SceneSettingsManager::CollectLocationTargets(bool authored) const
+{
 	std::vector<LocationTarget> targets;
 	for (const auto& [configKey, config] : locationSceneConfigs) {
-		if (!config.userAuthored)
+		if (config.userAuthored != authored)
 			continue;
 		// formId is left unresolved: an authored target may name content that is not loaded, and
 		// SpidToFormId warns on every miss. Callers that need the live form resolve it themselves.
@@ -153,6 +187,7 @@ const std::vector<SceneSettingsManager::LocationTarget>& SceneSettingsManager::G
 		IncludeLocationTargets(*cachedLocationCatalog, GetCurrentLocationTargets());
 		IncludeLocationTargets(*cachedLocationCatalog, GetAuthoredLocationTargets());
 	}
+	GetCurrentLocationTargets();
 	return *cachedLocationCatalog;
 }
 
@@ -178,6 +213,11 @@ void SceneSettingsManager::RemoveLocationTarget(LocationTargetType type, const s
 	if (contextEdit && contextEdit->context.type == SceneContextType::Location &&
 		contextEdit->context.locationType == type && NormalizeLocationFormKey(contextEdit->context.locationFormKey) == NormalizeLocationFormKey(formKey))
 		DiscardContextEdit();
+	std::erase_if(parkedContextEdits, [&](const auto& pair) {
+		const auto& context = pair.first.second;
+		return context.type == SceneContextType::Location && context.locationType == type &&
+		       NormalizeLocationFormKey(context.locationFormKey) == NormalizeLocationFormKey(formKey);
+	});
 	if (!TryEnsureLocationDataLoaded())
 		return;
 
@@ -233,6 +273,29 @@ SceneSettingsManager::LocationSceneConfig& SceneSettingsManager::EnsureAuthoredL
 		config.editorId = editorId;
 	config.userAuthored = true;
 	return config;
+}
+
+SceneSettingsManager::LocationSceneConfig& SceneSettingsManager::EnsureAuthoredLocationConfig(
+	LocationTargetType type, const std::string& formKey)
+{
+	if (auto* config = FindLocationConfig(type, formKey); config && config->userAuthored)
+		return *config;
+
+	// A preset-only config is dropped when its pack is disabled, leaving the live form as the only identity.
+	const auto& existing = GetLocationConfig(type, formKey);
+	LocationTarget identity{ .name = existing.name, .editorId = existing.editorId, .cocCode = existing.cocCode };
+	if (identity.name.empty() || identity.editorId.empty() || identity.cocCode.empty()) {
+		if (const auto live = ResolveLocationTarget(type, formKey)) {
+			const auto fill = [](std::string& field, const std::string& liveValue) {
+				if (field.empty())
+					field = liveValue;
+			};
+			fill(identity.name, live->name);
+			fill(identity.editorId, live->editorId);
+			fill(identity.cocCode, live->cocCode);
+		}
+	}
+	return EnsureAuthoredLocationConfig(type, formKey, identity.name, identity.cocCode, identity.editorId);
 }
 
 const SceneSettingsManager::LocationSceneConfig& SceneSettingsManager::GetLocationConfig(
@@ -420,6 +483,14 @@ void SceneSettingsManager::SetLocationEntryTransitionSeconds(LocationTargetType 
 	if (!changed)
 		return;
 
+	if (IsContextEditPreviewActive() && std::ranges::all_of(expandedIndices, [&](size_t index) {
+			const auto& entry = locationEntries[index];
+			return PreviewOwns({ .type = SceneContextType::Location, .period = entry.period, .locationType = type, .locationFormKey = formKey }, entry.featureShortName);
+		})) {
+		MarkSceneValuesDirty();
+		resolverDirty = true;
+		return;
+	}
 	PrepareLocationUserSettingsMutation(type, formKey, false);
 	ReapplyAndSaveOrDefer(deferSave);
 }

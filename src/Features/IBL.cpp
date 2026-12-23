@@ -7,10 +7,8 @@
 #include "ShaderCache.h"
 #include "State.h"
 
-#if defined(ENABLE_EFFECTS11)
-#	include "Effects11.h"
-#	include "Effects11/SettingManager.h"
-#endif
+#include "Effects11.h"
+#include "Effects11/SettingManager.h"
 #include "Globals.h"
 #include "InteriorSun.h"
 
@@ -56,22 +54,14 @@ namespace
 
 		const auto* menuScene = RE::UI3DSceneManager::GetSingleton();
 		const auto* accumulator = *globals::game::currentAccumulator.get();
-		if (!menuScene || !menuScene->shadowSceneNode || !accumulator ||
-			accumulator->GetRuntimeData().activeShadowSceneNode != menuScene->shadowSceneNode)
+		if (!menuScene || !menuScene->GetRuntimeData().shadowSceneNode || !accumulator ||
+			accumulator->GetRuntimeData().activeShadowSceneNode != menuScene->GetRuntimeData().shadowSceneNode)
 			return;
 
-		const auto scheme = menuScene->currentlightScheme;
+		const auto scheme = menuScene->GetSchemeData().currentlightScheme;
 		if (scheme == RE::INTERFACE_LIGHT_SCHEME::kInventory || scheme == RE::INTERFACE_LIGHT_SCHEME::kInventoryMagic ||
 			scheme == RE::INTERFACE_LIGHT_SCHEME::kBook)
 			descriptor |= menuItem;
-	}
-
-	void DrawEnableCheckbox(const char* label, bool& disableSetting)
-	{
-		bool enableSetting = !disableSetting;
-		if (ImGui::Checkbox(label, &enableSetting)) {
-			disableSetting = !enableSetting;
-		}
 	}
 }
 
@@ -89,29 +79,30 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	DALCMode,
 	DisableInInteriors,
 	DisableInWorldMap,
-	DisableInLoadingScreen)
+	DisableInLoadingScreen,
+	EnableReflectionFallback,
+	ReflectionFallbackDistance)
 
 void IBL::DrawSettings()
 {
-	const bool managedByENB = IsManagedByENB();
-	const Util::LockedSection enbLock(managedByENB,
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managedByENB);
+	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
+	const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 
 	Util::CheckboxFlag(T(TKEY("enable_ibl"), "Enable IBL"), settings.EnableIBL);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_ibl_tooltip"), "Toggle IBL. When enabled, ambient lighting is derived from cubemap spherical harmonics instead of the vanilla system."));
 	}
 	if (ImGui::TreeNodeEx(T(TKEY("enable_ibl_options"), "Enable IBL Options"), ImGuiTreeNodeFlags_None)) {
-		DrawEnableCheckbox(T(TKEY("enable_in_interiors"), "Enable Interior IBL"), settings.DisableInInteriors);
+		Util::InvertedCheckbox(T(TKEY("enable_in_interiors"), "Enable Interior IBL"), &settings.DisableInInteriors);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_interiors_tooltip"), "Enables IBL in interior cells."));
 		}
-		DrawEnableCheckbox(T(TKEY("enable_in_world_map"), "Enable World Map IBL"), settings.DisableInWorldMap);
+		Util::InvertedCheckbox(T(TKEY("enable_in_world_map"), "Enable World Map IBL"), &settings.DisableInWorldMap);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_world_map_tooltip"), "Enables IBL while the world map is open."));
 		}
-		DrawEnableCheckbox(T(TKEY("enable_in_loading_screen"), "Enable Loading Screen IBL"), settings.DisableInLoadingScreen);
+		Util::InvertedCheckbox(T(TKEY("enable_in_loading_screen"), "Enable Loading Screen IBL"), &settings.DisableInLoadingScreen);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_loading_screen_tooltip"), "Enables IBL during loading screens and the main menu."));
 		}
@@ -156,7 +147,6 @@ void IBL::DrawSettings()
 				{ kDALCPlusSkyDirectionalMode, T(TKEY("dalc_mode_dalc_plus_sky_directional"), "DALC + Sky (Directional)") },
 			},
 		};
-		int dalcMode = static_cast<int>(settings.DALCMode);
 
 		auto showDALCModeTooltip = []() {
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -176,9 +166,7 @@ void IBL::DrawSettings()
 			for (const auto& row : dalcModeOptions) {
 				for (const auto& option : row) {
 					ImGui::TableNextColumn();
-					if (ImGui::RadioButton(option.label, &dalcMode, static_cast<int>(option.value))) {
-						settings.DALCMode = static_cast<uint>(dalcMode);
-					}
+					Util::RadioButton(option.label, &settings.DALCMode, option.value);
 					showDALCModeTooltip();
 				}
 			}
@@ -188,6 +176,14 @@ void IBL::DrawSettings()
 	Util::CheckboxFlag(T(TKEY("use_static_ibl"), "Use Static IBL For Out-of-World Objects"), settings.UseStaticIBL);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("use_static_ibl_tooltip"), "Uses pre-baked static IBL cubemap textures for objects rendered outside the game world (e.g. inventory items, loading screens)."));
+	}
+	ImGui::Checkbox(T(TKEY("enable_reflection_fallback"), "Reflection Cubemap Distance Fallback"), (bool*)&settings.EnableReflectionFallback);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("enable_reflection_fallback_tooltip"), "Fades the dynamic environment IBL toward the ReflectionsCubemap-only IBL at distance, matching Water's reflection cubemap distance fallback."));
+	}
+	ImGui::SliderFloat(T(TKEY("reflection_fallback_distance"), "Reflection Fallback Distance"), &settings.ReflectionFallbackDistance, 0.0f, 100000.0f, "%.0f");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("reflection_fallback_distance_tooltip"), "Distance at which IBL is fully transitioned to the ReflectionsCubemap-only contribution."));
 	}
 	ImGui::SliderFloat(T(TKEY("fog_mix"), "Fog Mix"), &settings.FogAmount, 0.0f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -234,14 +230,11 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		.SkyIBLSaturation = source.SkyIBLSaturation,
 		.FogAmount = source.FogAmount,
 		.DALCMode = GetEffectiveDALCMode(source),
-#if defined(ENABLE_EFFECTS11)
+		.EnableReflectionFallback = source.EnableReflectionFallback,
+		.ReflectionFallbackDistance = source.ReflectionFallbackDistance,
 		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL)
-#else
-		.ENBSkyFalloff = false
-#endif
 	};
 
-#if defined(ENABLE_EFFECTS11)
 	if (!sceneDisabled && managedByENB) {
 		auto& settingManager = SettingManager::GetSingleton();
 		data.EnableIBL = Util::IsInterior() ? 0u : 1u;
@@ -253,7 +246,6 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		data.DALCMode = kDALCPlusSkyDirectionalMode;
 		data.FogAmount = 0.0f;
 	}
-#endif
 
 	if (seamlessHold && !computedOutdoors)
 		data.EnableIBL = 0;
@@ -267,14 +259,10 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 
 bool IBL::IsManagedByENB() const
 {
-#if defined(ENABLE_EFFECTS11)
 	auto& enb = globals::features::effects11;
 	if (!enb.OwnsFeature(E11Handoff::Feature::IBL))
 		return false;
 	return SettingManager::GetSingleton().GetValue<bool>("EnableImageBasedLighting", "EFFECT");
-#else
-	return false;
-#endif
 }
 
 bool IBL::IsDisabledForCurrentScene() const
@@ -308,39 +296,54 @@ bool IBL::SeamlessStreetIBL() const
 	       !state->portalSharedDataActive;
 }
 
+void IBL::BindDynamicTextures(ID3D11DeviceContext* a_context)
+{
+	// dynamicIBLValid is false when the diffuse IBL compute shader failed to compile.
+	const bool bind = !IsDisabledForCurrentScene() && dynamicIBLValid;
+	ID3D11ShaderResourceView* textures[]{
+		bind ? envIBLTexture->srv.get() : nullptr,
+		bind ? skyIBLTexture->srv.get() : nullptr
+	};
+	a_context->PSSetShaderResources(76, 2, textures);
+}
+
 void IBL::ReflectionsPrepass()
 {
 	if (loaded) {
 		auto context = globals::d3d::context;
 
-		bool sceneDisabled = IsDisabledForCurrentScene();
-		// dynamicIBLValid is false when the diffuse IBL compute shader failed to
-		// compile -- envIBLTexture/skyIBLTexture were never written this frame.
-		bool bindDynamic = !sceneDisabled && dynamicIBLValid;
-
-		// Set PS shader resource
-		{
-			std::array<ID3D11ShaderResourceView*, 4> srvs = {
-				bindDynamic ? envIBLTexture->srv.get() : nullptr,
-				bindDynamic ? skyIBLTexture->srv.get() : nullptr,
-				staticDiffuseIBLTexture ? staticDiffuseIBLTexture->srv.get() : nullptr,
-				staticSpecularIBLTexture ? staticSpecularIBLTexture->srv.get() : nullptr
-			};
-			context->PSSetShaderResources(76, 4, srvs.data());
-		}
+		BindDynamicTextures(context);
+		std::array<ID3D11ShaderResourceView*, 2> srvs = {
+			staticDiffuseIBLTexture ? staticDiffuseIBLTexture->srv.get() : nullptr,
+			staticSpecularIBLTexture ? staticSpecularIBLTexture->srv.get() : nullptr
+		};
+		context->PSSetShaderResources(78, 2, srvs.data());
 	}
+}
+
+ID3D11ShaderResourceView* IBL::RequestSkyRadiance()
+{
+	lastRadianceRequestFrame = globals::state->frameCount;
+	if (validFaces & (1u << D3D11_TEXTURECUBE_FACE_NEGATIVE_Z))
+		return reflectionRadiance->srv.get();
+	if (globals::features::lodShadows.ReplacesTerrainShadows())
+		return nullptr;
+	const auto& reflections = globals::game::renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
+	return Util::AsReal(reflections.SRV);
+}
+
+bool IBL::UsesReflectionRadiance() const
+{
+	return loaded && reflectionRadiance && globals::shaderCache->IsEnabled() &&
+	       (globals::game::isVR || globals::features::lodShadows.loaded) &&
+	       !IsDisabledForCurrentScene() && !Util::IsInterior() &&
+	       (settings.EnableIBL || IsManagedByENB() ||
+			   (lastRadianceRequestFrame && globals::state->frameCount - *lastRadianceRequestFrame <= 1u));
 }
 
 std::function<void()> IBL::OnReflectionsRenderBegin()
 {
-	if (!reflectionRadiance || !globals::shaderCache->IsEnabled() || IsDisabledForCurrentScene() ||
-		Util::IsInterior() || (!settings.EnableIBL && !IsManagedByENB())) {
-		validFaces = 0;
-		return nullptr;
-	}
-
-	const auto& lodShadows = globals::features::lodShadows;
-	if (!globals::game::isVR && !lodShadows.loaded) {
+	if (!UsesReflectionRadiance()) {
 		validFaces = 0;
 		return nullptr;
 	}
@@ -367,6 +370,7 @@ std::function<void()> IBL::OnReflectionsRenderBegin()
 void IBL::OnSceneTransitionReset(bool)
 {
 	validFaces = 0;
+	lastRadianceRequestFrame.reset();
 }
 
 json IBL::GetDiagnostics()
@@ -522,7 +526,7 @@ void IBL::Prepass()
 		lastPrepassInterior = interior;
 		constexpr uint kMaxHoldFrames = 60;
 		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames ||
-								(globals::features::dynamicCubemaps.capturesSinceReset >= 2 && validFaces == kAllCubeFaces)))
+								(globals::features::dynamicCubemaps.capturesSinceReset >= 2 && (validFaces == kAllCubeFaces || !UsesReflectionRadiance()))))
 			seamlessHold = false;
 	}
 
@@ -581,7 +585,7 @@ void IBL::Prepass()
 			context->CSSetShader(diffuseIBLShader, nullptr, 0);
 	}
 
-	// Reflections retain their shadows while ambient uses the same unshadowed scene radiance.
+	// Visible reflections receive LOD shadows while sky irradiance retains terrain and cloud shadows.
 	{
 		const auto& reflections = globals::game::renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
 		srvs.at(0) = validFaces == kAllCubeFaces ? reflectionRadiance->srv.get() : Util::AsReal(reflections.SRV);
@@ -701,7 +705,7 @@ void IBL::SetupResources()
 
 	{
 		D3D11_TEXTURE2D_DESC texDesc{
-			.Width = 4,
+			.Width = 5,
 			.Height = 1,
 			.MipLevels = 1,
 			.ArraySize = 1,

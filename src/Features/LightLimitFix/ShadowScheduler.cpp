@@ -15,6 +15,7 @@
 #include "../../Utils/Game.h"
 #include "../../Utils/PerfUtils.h"
 #include "../../Utils/UI.h"
+#include "../../Utils/WorldCamera.h"
 #include "../LightLimitFix.h"
 #include "../Upscaling.h"
 #include "../VR.h"
@@ -23,6 +24,7 @@
 #include "LitCap.h"
 #include "LitRegion.h"
 #include "ShadowCasterInternal.h"
+#include "ShadowMeshExclusions.h"
 #include "SplitLatchBackoff.h"
 #include "Utils/Game.h"
 
@@ -147,29 +149,44 @@ namespace ShadowCasterManager
 		return TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Pinned);
 	}
 
-	/// True for a light whose flicker moves it while its shadow is drawn from the live flame (Live and Warped): the flame leaves any
-	/// bake's pose every frame, so a cached bake would show the shadow from where the flame was.
-	static bool FlickersFromLiveOrigin(RE::NiLight* ni)
+	/// How far flicker moves the point a light's shadow is drawn from: nowhere in the pinned flicker mode.
+	static float ShadowMovementAmplitude(RE::NiLight* ni)
 	{
-		return ni && !ShadowsFromRest() && FlickerMovementAmplitude(ni) > 0.0f;
+		return ShadowsFromRest() ? 0.0f : FlickerMovementAmplitude(ni);
 	}
 
 	/// Where a light's shadow is drawn from: the rest position in the pinned flicker mode, so a fixture's shadow holds still while
-	/// the light flickers; the live position otherwise, so the warped and live modes keep the shadow dancing with the flame.
+	/// the light flickers; the live position otherwise, which the warped mode reprojects the cached shadow to.
 	static RE::NiPoint3 ShadowOrigin(RE::NiLight* ni)
 	{
 		return ShadowsFromRest() ? RestOrigin(ni) : ni->world.translate;
 	}
 
-	/// Shared by the redraw hash and static-cache hash so both agree on what
-	/// "moved" means.
-	static std::uint64_t FoldLightPose(std::uint64_t h, RE::NiLight* ni, float posStep)
+	/// True when the static half of a split shadow is judged at the light's rest spot: the warped flicker mode reprojects a
+	/// paraboloid bake to the live flame, so a flicker swing must not rebake it.
+	static bool StaticFromRest(RE::BSShadowLight* light)
+	{
+		return TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && light->GetIsParabolicLight();
+	}
+
+	/// True for a light whose flicker moves it while Warped reprojects only a paraboloid's cached depth: its cached tile would stay at
+	/// the bake spot, so it renders full.
+	static bool FlickerUnwarped(RE::BSShadowLight* light)
+	{
+		auto* ni = light->light.get();
+		return ni && TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && !light->GetIsParabolicLight() &&
+		       FlickerMovementAmplitude(ni) > 0.0f;
+	}
+
+	/// Shared by the redraw hash and static-cache hash so both quantize a move
+	/// the same way; each passes the origin it judges from.
+	static std::uint64_t FoldLightPose(std::uint64_t h, RE::NiLight* ni, float posStep, const RE::NiPoint3& origin)
 	{
 		const float kPosStep = std::max(posStep, 1.0f);
 		constexpr float kRotStep = 0.01f;
 		constexpr float kRadiusStep = 1.0f;
 
-		const auto t = ShadowOrigin(ni);
+		const auto& t = origin;
 		h = HashCombineFloat(h, QuantizeFloat(t.x, kPosStep));
 		h = HashCombineFloat(h, QuantizeFloat(t.y, kPosStep));
 		h = HashCombineFloat(h, QuantizeFloat(t.z, kPosStep));
@@ -183,6 +200,51 @@ namespace ShadowCasterManager
 		// jittered value -- see AnchoredRadiusForHash above.
 		h = HashCombineFloat(h,
 			QuantizeFloat(AnchoredRadiusForHash(ni, ni->GetLightRuntimeData().radius.x), kRadiusStep));
+		return h;
+	}
+
+	/// Calls `fn` on every geometry attached to `light`, in the order the engine keeps them.
+	template <class Fn>
+	static void ForEachAttachedGeometry(RE::BSShadowLight* light, Fn&& fn)
+	{
+		// worldBound and skinInstance sit on different cache lines of a geometry
+		// that the walk has not touched this frame: pull a few ahead.
+		constexpr int kPrefetchAhead = 8;
+		auto lookahead = light->geomList.begin();
+		const auto listEnd = light->geomList.end();
+		for (int i = 0; i < kPrefetchAhead && lookahead != listEnd; ++i)
+			++lookahead;
+		for (auto& nip : light->geomList) {
+			if (lookahead != listEnd) {
+				if (const auto* ahead = (*lookahead).get()) {
+					_mm_prefetch(reinterpret_cast<const char*>(&ahead->worldBound), _MM_HINT_T0);
+					_mm_prefetch(reinterpret_cast<const char*>(&ahead->GetGeometryRuntimeData().skinInstance), _MM_HINT_T0);
+				}
+				++lookahead;
+			}
+			if (auto* ts = nip.get())
+				fn(ts);
+		}
+	}
+
+	/// Folds a caster's identity into `h`.
+	static std::uint64_t FoldCasterId(std::uint64_t h, const RE::BSGeometry* ts)
+	{
+		const auto raw = reinterpret_cast<std::uintptr_t>(ts);
+		h = HashCombine(h, static_cast<std::uint32_t>(raw));
+		return HashCombine(h, static_cast<std::uint32_t>(raw >> 32));
+	}
+
+	/// Folds a caster's identity and its worldBound (centre on `posStep`, radius on whole units) into `h`.
+	static std::uint64_t FoldCaster(std::uint64_t h, const RE::BSGeometry* ts, float posStep)
+	{
+		constexpr float kRadiusStep = 1.0f;
+		h = FoldCasterId(h, ts);
+		const auto& wb = ts->worldBound;
+		h = HashCombineFloat(h, QuantizeFloat(wb.center.x, posStep));
+		h = HashCombineFloat(h, QuantizeFloat(wb.center.y, posStep));
+		h = HashCombineFloat(h, QuantizeFloat(wb.center.z, posStep));
+		h = HashCombineFloat(h, QuantizeFloat(wb.radius, kRadiusStep));
 		return h;
 	}
 
@@ -205,42 +267,17 @@ namespace ShadowCasterManager
 		h = h * 31 + static_cast<std::uint64_t>(
 						 AnchoredRadiusForHash(ni, ni->GetLightRuntimeData().radius.x) / 64.0f);
 
-		h = FoldLightPose(h, ni, posStep);
+		h = FoldLightPose(h, ni, posStep, ShadowOrigin(ni));
 
 		// Caster set + each caster's worldBound (engine-updated). Same steps
 		// the pose fold uses, so caster motion and light motion agree on what
 		// counts as "moved".
 		const float kPosStep = std::max(posStep, 1.0f);
-		constexpr float kRadiusStep = 1.0f;
-		// worldBound and skinInstance sit on different cache lines of a geometry
-		// that the walk has not touched this frame: pull a few ahead.
-		constexpr int kPrefetchAhead = 8;
-		auto lookahead = light->geomList.begin();
-		const auto listEnd = light->geomList.end();
-		for (int i = 0; i < kPrefetchAhead && lookahead != listEnd; ++i)
-			++lookahead;
-		for (auto& nip : light->geomList) {
-			if (lookahead != listEnd) {
-				if (const auto* ahead = (*lookahead).get()) {
-					_mm_prefetch(reinterpret_cast<const char*>(&ahead->worldBound), _MM_HINT_T0);
-					_mm_prefetch(reinterpret_cast<const char*>(&ahead->GetGeometryRuntimeData().skinInstance), _MM_HINT_T0);
-				}
-				++lookahead;
-			}
-			auto* ts = nip.get();
-			if (!ts)
-				continue;
+		ForEachAttachedGeometry(light, [&](const RE::BSGeometry* ts) {
 			if (ts->GetGeometryRuntimeData().skinInstance)
 				skinnedOut++;
-			const auto raw = reinterpret_cast<std::uintptr_t>(ts);
-			h = HashCombine(h, static_cast<std::uint32_t>(raw));
-			h = HashCombine(h, static_cast<std::uint32_t>(raw >> 32));
-			const auto& wb = ts->worldBound;
-			h = HashCombineFloat(h, QuantizeFloat(wb.center.x, kPosStep));
-			h = HashCombineFloat(h, QuantizeFloat(wb.center.y, kPosStep));
-			h = HashCombineFloat(h, QuantizeFloat(wb.center.z, kPosStep));
-			h = HashCombineFloat(h, QuantizeFloat(wb.radius, kRadiusStep));
-		}
+			h = FoldCaster(h, ts, kPosStep);
+		});
 
 		return h;
 	}
@@ -249,18 +286,14 @@ namespace ShadowCasterManager
 	/// counts as reaching the player when it passes within this distance of them.
 	constexpr float kPlayerCasterReachUnits = 128.0f;
 
-	/// True when the player stands inside `light`'s radius, or for a spot inside its
-	/// lit frustum (a spot's radius can span the whole cell). Player-specific
-	/// supplement to the geomList-derived signals: the player's geometry
-	/// usually isn't in geomList at scheduling time. O(1), safe every frame.
-	static bool PlayerWithinLightRadius(RE::BSShadowLight* light, float reachPad = 0.0f)
+	/// True when a body standing at `pp` is inside `light`'s radius, or for a spot inside its
+	/// lit frustum (a spot's radius can span the whole cell). O(1), safe every frame.
+	static bool WithinLightRadius(RE::BSShadowLight* light, const RE::NiPoint3& pp, float reachPad = 0.0f)
 	{
-		auto* plr = globals::game::player;
 		const auto* ni = light ? light->light.get() : nullptr;
-		if (!plr || !ni)
+		if (!ni)
 			return false;
 		const float r = ni->GetLightRuntimeData().radius.x + reachPad;
-		const auto pp = plr->GetPosition();
 		if (ni->world.translate.GetSquaredDistance(pp) >= r * r)
 			return false;
 		if (!light->GetIsFrustumLight() || !s_settings.SpotLitRegion)
@@ -268,9 +301,17 @@ namespace ShadowCasterManager
 		float proj[16], inv[16];
 		if (!GetLightProjection(light, proj, inv))
 			return true;
-		const float playerPos[3] = { pp.x, pp.y, pp.z };
-		const float beamDistance = LightLimitFixLitRegion::DistanceToFrustum(proj, playerPos);
+		const float bodyPos[3] = { pp.x, pp.y, pp.z };
+		const float beamDistance = LightLimitFixLitRegion::DistanceToFrustum(proj, bodyPos);
 		return beamDistance < kPlayerCasterReachUnits + reachPad;
+	}
+
+	/// True when the player stands within `light`'s reach. Player-specific supplement to the
+	/// geomList-derived signals: the player's geometry usually isn't in geomList at scheduling time.
+	static bool PlayerWithinLightRadius(RE::BSShadowLight* light, float reachPad = 0.0f)
+	{
+		auto* plr = globals::game::player;
+		return plr && WithinLightRadius(light, plr->GetPosition(), reachPad);
 	}
 
 	/// True when a light reaches the player's body, so its shadow on them must not drop out.
@@ -505,6 +546,8 @@ namespace ShadowCasterManager
 
 	/// Cumulative split-cache accumulates by CasterPass; DynamicOnly over the sum is the cache hit ratio.
 	std::atomic<uint64_t> s_splitAccumByMode[3]{};
+	/// Cumulative pose refreshes by MoverWalk outcome: the movers alone walked, or why the full walk ran instead.
+	std::atomic<uint64_t> s_moverWalkByOutcome[static_cast<size_t>(MoverWalk::kCount)]{};
 	/// Cumulative permanent split exclusions by trigger: a pose mismatch against the bake, or the rebake window.
 	std::atomic<uint64_t> s_splitLatchMismatchTotal{ 0 };
 	std::atomic<uint64_t> s_splitLatchWindowTotal{ 0 };
@@ -535,15 +578,22 @@ namespace ShadowCasterManager
 	// atlas slot owns what's actually baked, so a realloc can't leave this stale.
 	struct SplitState
 	{
-		uint64_t pendingHash = 0;    ///< static hash observed on the latest accumulate
+		uint64_t pendingHash = 0;    ///< static hash observed on the latest whole-scene accumulate
 		bool bakeQueued = true;      ///< a rebake is due -- next accumulate is StaticOnly
 		bool bakeThisFrame = false;  ///< this frame's accumulate was StaticOnly (render to cache)
 		uint8_t mismatchStreak = 0;  ///< consecutive accumulates whose hash differed from the bake
-		RE::NiPoint3 bakePos{};      ///< light position the static tile was baked at
-		bool bakePinned = false;     ///< baked from the rest origin of the Pinned flicker mode
-		RE::NiMatrix3 bakeRot{};     ///< light rotation the static tile was baked at
+		/// Casters the bake met past the reach its flicker always holds.
+		std::vector<RimCaster<RE::NiPoint3>> bakedRim;
+		bool rimDiffers = false;  ///< the latest accumulate met another rim than the bake
+		RE::NiPoint3 bakePos{};   ///< light position the static tile was baked at
+		RE::NiPoint3 bakeRest{};  ///< rest spot at the bake, judged in place of bakePos while bakeAtRest
+		bool bakeAtRest = false;  ///< baked while StaticFromRest held
+		bool bakePinned = false;  ///< baked from the rest origin of the Pinned flicker mode
+		RE::NiMatrix3 bakeRot{};  ///< light rotation the static tile was baked at
 		float bakeRadius = 0.0f;
-		float bakeInvProj[16]{};  ///< light-to-world matrix the static tile was baked with
+		float bakeInvProj[16]{};       ///< light-to-world matrix the static tile was baked with
+		float bakeProj[16]{};          ///< its inverse, world to light
+		RE::NiPoint3 bakeCameraPos{};  ///< where the shadow camera stood for both
 		bool bakeInvProjValid = false;
 		bool bakePoseValid = false;
 		uint8_t poseRebakes = 0;       ///< pose-drift rebakes inside the current window
@@ -564,6 +614,10 @@ namespace ShadowCasterManager
 		int bakeEpoch = -1;                      ///< classifier epoch of the latest StaticOnly bake
 		bool bakeStale = false;                  ///< a caster changed class since that bake: render full until it is rebaked
 		CasterPass accumMode = CasterPass::All;  ///< the split decision of this frame's first accumulate
+		std::vector<RE::FormID> moverRefs;       ///< references of the moving casters the last full walk met
+		bool moversUnrooted = true;              ///< that walk met a mover with no reference (or none ran yet)
+		uint32_t moversFrame = 0;                ///< frame of that walk
+		std::uint64_t sceneGeomHash = 0;         ///< ComputeSceneGeomHash when that walk ran
 		RE::NiMatrix3 lastRot{};                 ///< light rotation at the previous accumulate
 	};
 	std::unordered_map<RE::BSShadowLight*, SplitState> s_splitState;
@@ -882,6 +936,7 @@ namespace ShadowCasterManager
 	constexpr float kSplitRadiusTolerance = 0.10f;
 	constexpr float kSplitPositionToleranceSq = 4.0f * 4.0f;
 	constexpr uint8_t kPoseRebakeLatch = 8;
+	constexpr uint8_t kMismatchesToRebake = 3;
 
 	/// Tests whether a cached bake is still usable at this light's current transform and radius.
 	static bool SplitPoseMatches(RE::BSShadowLight* light, const SplitState& st)
@@ -891,12 +946,22 @@ namespace ShadowCasterManager
 			return ni && st.bakePoseValid &&
 			       ni->GetLightRuntimeData().radius.x == st.bakeRadius &&
 			       ShadowOrigin(ni) == st.bakePos && ni->world.rotate == st.bakeRot;
-		if (!ni || !st.bakePoseValid || ni->world.rotate != st.bakeRot || st.bakePinned != ShadowsFromRest())
+		if (!ni || !st.bakePoseValid || ni->world.rotate != st.bakeRot || st.bakePinned != ShadowsFromRest() ||
+			st.bakeAtRest != StaticFromRest(light))
 			return false;
 		const float radius = ni->GetLightRuntimeData().radius.x;
 		const float tolerance = FlickerRadiusTolerance(FlickerRadiusBand(FlickerIntensityAmplitude(ni)), kSplitRadiusTolerance);
+		const bool atRest = st.bakeAtRest && st.bakeInvProjValid;
 		return std::abs(radius - st.bakeRadius) <= tolerance * st.bakeRadius &&
-		       ShadowOrigin(ni).GetSquaredDistance(st.bakePos) <= kSplitPositionToleranceSq;
+		       SplitBakeWithin(atRest, ShadowOrigin(ni), atRest ? RestOrigin(ni) : RE::NiPoint3{}, st.bakePos, st.bakeRest, kSplitPositionToleranceSq);
+	}
+
+	/// True when the shadow origin stands farther from the bake than the split tolerance, which only a bake judged at rest allows:
+	/// an unwarped copy would then draw the shadow from where the flame was.
+	static bool BakeBeyondCopyTolerance(RE::BSShadowLight* light, const SplitState& st)
+	{
+		auto* ni = light->light.get();
+		return ni && ShadowOrigin(ni).GetSquaredDistance(st.bakePos) > kSplitPositionToleranceSq;
 	}
 
 	/// Factor taking baked depth (normalised by the bake radius) to the live radius.
@@ -950,7 +1015,7 @@ namespace ShadowCasterManager
 		// The player's pose animation changes the tile without touching any
 		// signal a sleeping light re-checks -- never sleep a light the
 		// player stands in.
-		if (PlayerWithinLightRadius(e.Light))
+		if (PlayerWithinLightRadius(e.Light, kPlayerCasterReachUnits))
 			return false;
 		uint64_t bakedHash = 0;
 		bool staticValid = false;
@@ -1038,6 +1103,8 @@ namespace ShadowCasterManager
 	constexpr float kWarpEdgeErrOffPx = 0.5f;
 	constexpr uint32_t kWarpOffFrames = 8;
 	constexpr float kWarpNearClampUnits = 35.0f;
+	/// The nearest an occluder is taken to stand from a flame when the gate judges a shadow edge's shift.
+	constexpr float kWarpNearOccluderUnits = 16.0f;
 	constexpr uint32_t kWarpZeroDemandSamples = 30;
 
 	/// Flicker-tolerant match against the last-enabled snapshot.
@@ -1206,30 +1273,360 @@ namespace ShadowCasterManager
 		}
 	}
 
+	static int32_t s_lastPlayerMotionFrame = -1;
+	static bool s_playerWasMoving = false;
+
+	/// How far a body turns before its shadow pose counts as changed.
+	constexpr float kPoseTurnRadians = 0.005f;
+
+	/// True while a hand's spell moves the arms: winding up, charging or releasing; not held ready or held in a concentration cast.
+	static bool CastAnimates(const RE::MagicCaster* a_caster)
+	{
+		if (!a_caster || !a_caster->currentSpell)
+			return false;
+		const auto state = a_caster->state.get();
+		if (state == RE::MagicCaster::State::kNone || state == RE::MagicCaster::State::kReady)
+			return false;
+		return state != RE::MagicCaster::State::kCasting ||
+		       a_caster->currentSpell->GetCastingType() != RE::MagicSystem::CastingType::kConcentration;
+	}
+
+	/// How far a bone that shapes a body's silhouette moves against its root before its shadow pose counts as changed: past what a
+	/// point light's depth bias hides, the body shadows itself from the old pose.
+	constexpr float kPoseBoneUnits = 0.25f;
+
+	/// The skeleton bones that shape a body's silhouette: crouching, sitting, staggering or a gesture moves them against the root.
+	constexpr std::array kPoseBoneNames{ "NPC Pelvis [Pelv]", "NPC Spine2 [Spn2]", "NPC Head [Head]", "NPC L Forearm [LLar]",
+		"NPC R Forearm [RLar]", "NPC L Hand [LHnd]", "NPC R Hand [RHnd]", "NPC L Calf [LClf]", "NPC R Calf [RClf]", "NPC L Foot [Lft ]",
+		"NPC R Foot [Rft ]" };
+
+	/// A body's silhouette bones, found once per 3D, and where they stood against the root at its last pose change.
+	struct PoseBones
+	{
+		RE::NiPointer<RE::NiAVObject> root;
+		std::array<RE::NiPointer<RE::NiAVObject>, kPoseBoneNames.size()> bones;
+		std::array<RE::NiPoint3, kPoseBoneNames.size()> reference{};
+		bool referenceValid = false;
+	};
+
+	/// A body's heading and bones at its last pose change, and whether it was changing shape on the frame it was last seen.
+	struct BodyPose
+	{
+		std::optional<float> heading;
+		PoseBones bones;
+		bool wasMoving = false;
+		int32_t seenFrame = -1;
+	};
+	BodyPose s_playerPose;
+	/// Every other actor within a seated light's reach on the last scheduling pass, by form ID.
+	std::unordered_map<RE::FormID, BodyPose> s_actorPoses;
+
+	/// True when a silhouette bone of the actor moved past kPoseBoneUnits against the root since its last pose change.
+	static bool BonesMoved(RE::Actor& a_actor, PoseBones& a_pose)
+	{
+		auto* root = a_actor.Get3D(false);
+		if (!root) {
+			a_pose = {};
+			return false;
+		}
+		if (a_pose.root.get() != root) {
+			static const auto boneKeys = [] {
+				std::array<RE::BSFixedString, kPoseBoneNames.size()> keys;
+				for (size_t i = 0; i < keys.size(); ++i)
+					keys[i] = kPoseBoneNames[i];
+				return keys;
+			}();
+			a_pose.root = RE::NiPointer<RE::NiAVObject>(root);
+			for (size_t i = 0; i < kPoseBoneNames.size(); ++i)
+				a_pose.bones[i] = RE::NiPointer<RE::NiAVObject>(root->GetObjectByName(boneKeys[i]));
+			// A creature's skeleton names its bones its own way: its race's torso and head nodes stand in.
+			const auto* race = a_actor.GetRace();
+			if (race && race->bodyPartData && std::ranges::none_of(a_pose.bones, [](const auto& bone) { return static_cast<bool>(bone); })) {
+				size_t slot = 0;
+				for (const auto part : { RE::BGSBodyPartDefs::LIMB_ENUM::kTorso, RE::BGSBodyPartDefs::LIMB_ENUM::kHead })
+					if (const auto* bodyPart = race->bodyPartData->parts[part]; bodyPart && !bodyPart->nodeName.empty())
+						a_pose.bones[slot++] = RE::NiPointer<RE::NiAVObject>(root->GetObjectByName(bodyPart->nodeName));
+			}
+			a_pose.referenceValid = false;
+		}
+		const auto toRoot = root->world.Invert();
+		std::array<RE::NiPoint3, kPoseBoneNames.size()> now{};
+		for (size_t i = 0; i < now.size(); ++i)
+			if (const auto& bone = a_pose.bones[i])
+				now[i] = toRoot * bone->world.translate;
+		// First sight only takes the reference: a body already walking, turning or casting counts through PoseChanging.
+		const bool moved = a_pose.referenceValid && AnyPointMovedPast(now, a_pose.reference, kPoseBoneUnits);
+		if (moved || !a_pose.referenceValid) {
+			a_pose.reference = now;
+			a_pose.referenceValid = true;
+		}
+		return moved;
+	}
+
+	/// Drops the player's heading and bone references, so the next pose check takes new ones.
+	static void ForgetPlayerPose()
+	{
+		s_playerPose = {};
+	}
+
+	/// True while the actor's body changes shape: walking, turning, in the air, swinging, drawing or sheathing, casting, or any
+	/// other move of the bones that shape their silhouette.
+	static bool PoseChanging(RE::Actor& a_actor, BodyPose& a_pose)
+	{
+		const float heading = a_actor.GetAngleZ();
+		const bool turned = a_pose.heading && HeadingTurnedPast(heading, *a_pose.heading, kPoseTurnRadians);
+		if (turned || !a_pose.heading)
+			a_pose.heading = heading;
+		const bool bonesMoved = BonesMoved(a_actor, a_pose.bones);
+		const auto* state = a_actor.AsActorState();
+		const auto weapon = state ? state->GetWeaponState() : RE::WEAPON_STATE::kSheathed;
+		const auto attack = state ? state->GetAttackState() : RE::ATTACK_STATE_ENUM::kNone;
+		// A bow held at full draw keeps its pose until the release.
+		const bool swinging = attack != RE::ATTACK_STATE_ENUM::kNone && attack != RE::ATTACK_STATE_ENUM::kBowDrawn;
+		const auto& casters = a_actor.GetActorRuntimeData().magicCasters;
+		return turned || bonesMoved || a_actor.IsMoving() || a_actor.IsInMidair() || swinging ||
+		       (weapon != RE::WEAPON_STATE::kSheathed && weapon != RE::WEAPON_STATE::kDrawn) ||
+		       std::ranges::any_of(casters, [](const RE::MagicCaster* c) { return CastAnimates(c); });
+	}
+
+	/// Fills `a_out` with every seated point-light entry, leaving out those the camera has left when `a_skipCameraHold`.
+	static void GatherSeatedLights(std::vector<LightEntry*>& a_out, bool a_skipCameraHold)
+	{
+		a_out.clear();
+		const int end = std::min(s_lights.Size, s_lights.PointLightEnd(s_settings.ShadowLightCount));
+		for (int i = s_lights.PointLightFirst(); i < end; i++)
+			if (auto& e = s_lights.Lights[i]; e.Light && !(a_skipCameraHold && s_cameraHold.count(e.Light)))
+				a_out.push_back(&e);
+	}
+
+	static bool OwnSphereInFrustum(const RE::NiPoint3& centre, float radius, float& nearestEyeDistance);
+
+	/// Visits each actor of the high and middle-high process lists: the lower two hold the actors outside the loaded cells,
+	/// which have no 3D.
+	template <class Visit>
+	static void ForEachProcessedActor(Visit&& a_visit)
+	{
+		auto* lists = RE::ProcessLists::GetSingleton();
+		if (!lists)
+			return;
+		for (const auto* handles : { &lists->highActorHandles, &lists->middleHighActorHandles })
+			for (const auto& handle : *handles)
+				if (const auto actor = handle.get())
+					a_visit(actor.get());
+	}
+
+	/// Stamps each seated light reaching an actor other than the player whose body is on screen and changed shape this frame or
+	/// the last, so the light's kept tile is redrawn before it shows that body's old pose on its new one.
+	static void TrackActorPoses(int32_t now)
+	{
+		ZoneScopedN("SCM::TrackActorPoses");
+		static std::vector<LightEntry*> seated;
+		GatherSeatedLights(seated, false);
+		if (!seated.empty()) {
+			auto* player = globals::game::player;
+			static std::vector<LightEntry*> reached;
+			ForEachProcessedActor([&](RE::Actor* actor) {
+				// Only a body on screen shows its own shadow drawn from an old pose.
+				const auto* body = actor != player ? actor->Get3D(false) : nullptr;
+				float eyeDistance = 0.0f;
+				if (!body || !OwnSphereInFrustum(body->worldBound.center, body->worldBound.radius, eyeDistance))
+					return;
+				const auto pos = actor->GetPosition();
+				reached.clear();
+				for (auto* e : seated)
+					if (WithinLightRadius(e->Light, pos, kPlayerCasterReachUnits))
+						reached.push_back(e);
+				if (reached.empty())
+					return;
+				auto& pose = s_actorPoses[actor->GetFormID()];
+				pose.seenFrame = now;
+				const bool moving = PoseChanging(*actor, pose);
+				if (moving || pose.wasMoving)
+					for (auto* e : reached)
+						e->actorMotionFrame = now;
+				pose.wasMoving = moving;
+			});
+		}
+		std::erase_if(s_actorPoses, [now](const auto& entry) { return entry.second.seenFrame != now; });
+	}
+
+	static bool NeedsPlayerPose(const LightEntry& entry)
+	{
+		return entry.playerProtected && s_lastPlayerMotionFrame >= 0 &&
+		       GetSampledCasterFrame(entry.Index) < s_lastPlayerMotionFrame && PlayerWithinLightRadius(entry.Light, kPlayerCasterReachUnits);
+	}
+
+	/// True when a seated light's tile was sampled before the last pose change of a body it reaches: the player's or another actor's.
+	static bool NeedsPose(const LightEntry& entry)
+	{
+		return NeedsPlayerPose(entry) || (s_settings.ProtectPlayerShadows && GetSampledCasterFrame(entry.Index) < entry.actorMotionFrame);
+	}
+
+	/// Frames a light's mover list serves its movers-only redraws before a full walk must renew it.
+	constexpr uint32_t kMoverListFrames = 120;
+
+	/// The light whose room roots a movers-only redraw swapped for its movers', and those roots: kept outside the walk's frame so
+	/// the SEH backstop around EnableLight can put them back when the engine walk faults.
+	struct MoverWalkSwap
+	{
+		RE::BSShadowLight* light = nullptr;
+		std::vector<RE::NiPointer<RE::NiAVObject>> saved;
+		std::vector<RE::NiAVObject*> roots;
+	};
+	MoverWalkSwap s_moverWalkSwap;
+
+	static void RestoreMoverWalkRoots()
+	{
+		auto& swap = s_moverWalkSwap;
+		if (!swap.light)
+			return;
+		auto& sceneRoots = swap.light->GetRuntimeData().sceneAccumArray;
+		sceneRoots.clear();
+		for (auto& root : swap.saved)
+			sceneRoots.push_back(root);
+		swap.saved.clear();
+		swap.light = nullptr;
+	}
+
+	/// The 3D of every loaded actor but the player and of every projectile, with their form IDs sorted, gathered once per
+	/// scheduling pass for its movers-only walks and released when the pass ends.
+	struct PassMoverRoots
+	{
+		std::vector<RE::NiPointer<RE::NiAVObject>> roots;
+		std::vector<RE::FormID> owners;
+		bool gathered = false;
+	};
+	PassMoverRoots s_passMoverRoots;
+
+	static void GatherMoverRoots(PassMoverRoots& pass)
+	{
+		ZoneScopedN("SCM::GatherMoverRoots");
+		auto* player = globals::game::player;
+		const auto take = [&](RE::TESObjectREFR& ref) {
+			if (auto* body = ref.Get3D()) {
+				pass.roots.emplace_back(body);
+				pass.owners.push_back(ref.GetFormID());
+			}
+		};
+		if (auto* processLists = RE::ProcessLists::GetSingleton()) {
+			processLists->ForAllActors([&](RE::Actor* actor) {
+				if (actor != player)
+					take(*actor);
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		if (auto* manager = RE::Projectile::Manager::GetSingleton()) {
+			static std::vector<RE::ProjectileHandle> handles;
+			handles.clear();
+			{
+				RE::BSSpinLockGuard lock(manager->projectileLock);
+				handles.assign(manager->unlimited.begin(), manager->unlimited.end());
+				handles.insert(handles.end(), manager->limited.begin(), manager->limited.end());
+				handles.insert(handles.end(), manager->pending.begin(), manager->pending.end());
+			}
+			for (const auto& handle : handles)
+				if (const auto projectile = handle.get())
+					take(*projectile);
+		}
+		std::ranges::sort(pass.owners);
+	}
+
+	static const PassMoverRoots& MoverRootsThisPass()
+	{
+		auto& pass = s_passMoverRoots;
+		if (!pass.gathered) {
+			pass.gathered = true;
+			GatherMoverRoots(pass);
+		}
+		return pass;
+	}
+
+	static void ReleaseMoverRootsOfPass()
+	{
+		s_passMoverRoots.roots.clear();
+		s_passMoverRoots.owners.clear();
+		s_passMoverRoots.gathered = false;
+	}
+
+	/// A pose refresh's walk over the cached statics: the engine's own accumulate run once over the 3D of the player, the listed
+	/// movers and every actor or projectile whose bound reaches the light, swapped into the light's root array (flat only).
+	static bool AccumulateMovers(RE::BSShadowLight* light, uint32_t slot, const std::vector<RE::FormID>& movers)
+	{
+		auto& swap = s_moverWalkSwap;
+		auto& sceneRoots = light->GetRuntimeData().sceneAccumArray;
+		{
+			// Closed before the engine walk: a fault there leaves through the SEH backstop, past any open zone.
+			ZoneScopedN("SCM::AccumulateMovers");
+			swap.roots.clear();
+			auto add = [&](RE::NiAVObject* root) {
+				// A 3D out of the scene, or outside the room roots a full walk keeps to, is never met by the full walk.
+				if (!root || !root->parent ||
+					(!sceneRoots.empty() && std::ranges::none_of(sceneRoots, [&](const auto& room) { return HangsUnder(root, room.get()); })))
+					return;
+				// A root under another one (an arrow stuck in a body) would append its casters twice.
+				if (std::ranges::any_of(swap.roots, [&](const auto* added) { return HangsUnder(root, added); }))
+					return;
+				std::erase_if(swap.roots, [&](const auto* added) { return HangsUnder(added, root); });
+				swap.roots.push_back(root);
+			};
+			auto* player = globals::game::player;
+			add(player ? player->Get3D(false) : nullptr);
+			for (const auto id : movers) {
+				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+				if (ref && ref != player)
+					add(ref->Get3D());
+			}
+			if (const auto* ni = light->light.get()) {
+				const float lightRadius = ni->GetLightRuntimeData().radius.x;
+				for (const auto& body : MoverRootsThisPass().roots) {
+					const float reach = lightRadius + body->worldBound.radius;
+					if (body->worldBound.center.GetSquaredDistance(ni->world.translate) < reach * reach)
+						add(body.get());
+				}
+			}
+			if (swap.roots.empty())
+				return false;
+		}
+		swap.light = light;
+		swap.saved.assign(sceneRoots.begin(), sceneRoots.end());
+		sceneRoots.clear();
+		for (auto* root : swap.roots)
+			sceneRoots.push_back(RE::NiPointer<RE::NiAVObject>(root));
+		uint32_t count = slot;
+		light->Accumulate(count, slot, nullptr);
+		RestoreMoverWalkRoots();
+		return true;
+	}
+
+	/// The step a still caster's bound centre must cross before the scene fingerprint changes.
+	constexpr float kSceneCasterStepUnits = 1.0f;
+
+	/// Hash of the light's attached casters that only a full walk covers, from its geometry list as the engine keeps it:
+	/// unchanged since the light's last full walk means a pose refresh may walk just the movers.
+	static std::uint64_t ComputeSceneGeomHash(RE::BSShadowLight* light, const std::vector<RE::FormID>& movers)
+	{
+		ZoneScopedN("SCM::SceneGeomHash");
+		std::uint64_t h = 0x9e3779b97f4a7c15ull;
+		if (!light)
+			return h;
+		// The casters a movers-only walk draws itself: the player's, the gathered actors' and projectiles', the listed movers'.
+		const auto& gathered = MoverRootsThisPass().owners;
+		const auto* player = globals::game::player;
+		ForEachAttachedGeometry(light, [&](RE::BSGeometry* ts) {
+			const auto* owner = ts->GetUserData();
+			if (owner && (owner == player || std::ranges::binary_search(gathered, owner->GetFormID()) ||
+							 std::ranges::find(movers, owner->GetFormID()) != movers.end()))
+				return;
+			// A caster with no pass (a particle, a fading object) changes the hash only as it gains or loses its pass.
+			h = CastsNoShadowPass(*ts) ? FoldCasterId(h, ts) : FoldCaster(h, ts, kSceneCasterStepUnits);
+		});
+		return h;
+	}
+
 	static void EnableLight(RE::BSShadowLight* light, RE::NiCamera* camera,
 		RE::ShadowSceneNode* ssn, int slotIndex, const RE::NiAVObject* carrier)
 	{
 		EraseFromConvertList(light);
-
-		// Gated on s_focusShadowSlots so the engine's focus accumulate only runs when
-		// ScheduleShadowCasters reserved the focus slot range this frame -- otherwise
-		// it would write focus depth into slices point lights hold.
-		if (s_focusShadowSlots > 0) {
-			bool drawFocus = ShadowField(light, drawFocusShadows);
-			if (drawFocus || (!*GetFocusShadowSelected() && light->GetIsFrustumOrDirectionalLight())) {
-				GameSetupFocusShadowMaps(light, camera);
-				GameSetupFocusShadowAccumulators(light);
-				if (globals::game::isVR) {
-					for (auto& desc : light->GetVRRuntimeData().focusShadowmapDescriptors) {
-						desc.vrRenderTarget[0] = RE::RENDER_TARGET_DEPTHSTENCIL::kNONE;
-						desc.vrRenderTarget[1] = RE::RENDER_TARGET_DEPTHSTENCIL::kNONE;
-					}
-				}
-				ShadowField(light, drawFocusShadows) = true;
-				*GetFocusShadowSelected() = true;
-				*GetSunPtr() = reinterpret_cast<uint64_t>(light);
-			}
-		}
 
 		WithCarrierFacing(light, carrier, [&] { GameEnableLight(ssn, light); });
 		GameSetShadowCasterSlot(ssn, light, *GetAccumLightSlot(), 1);
@@ -1288,8 +1685,8 @@ namespace ShadowCasterManager
 		// casters (RAII-cleared after); pick this accumulate's filter mode
 		// BEFORE it runs -- StaticOnly on a queued rebake, else DynamicOnly.
 		{
-			// A carried light's camera faces its holder and a live flickering flame leaves any bake's pose: both render full.
-			bool split = StaticAtlasReady() && !carrier && !FlickersFromLiveOrigin(light->light.get());
+			// A carried light's camera faces its holder, which the bake's pose does not record: it renders full.
+			bool split = StaticAtlasReady() && !carrier && !FlickerUnwarped(light);
 			const uint32_t nowFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
 			SplitState* st = &s_splitState[light];
 			// A second accumulate this frame is skipped below, so it keeps the first call's split decision.
@@ -1303,13 +1700,18 @@ namespace ShadowCasterManager
 			uint64_t bakedHash = 0;
 			bool staticValid = false;
 			bool staticEmpty = false;
+			// A latch earned in another flicker mode says nothing about this one's drift, so a mode change retries at once.
+			const bool latchModeChanged = st->bakePoseValid && (st->bakePinned != ShadowsFromRest() || st->bakeAtRest != StaticFromRest(light));
 			if (split && !repeatThisFrame && st->splitExcluded &&
-				SplitLatchBackoff::RetryDue(nowFrame, st->latchedFrame, st->latchRetryFrames)) {
+				(latchModeChanged || SplitLatchBackoff::RetryDue(nowFrame, st->latchedFrame, st->latchRetryFrames))) {
 				st->splitExcluded = false;
 				st->poseRebakes = 0;
 				st->poseWindowStart = nowFrame;
 				st->bakeQueued = true;
-				st->latchRetryFrames = SplitLatchBackoff::NextRetryFrames(st->latchRetryFrames);
+				// Left valid, the other mode's bake latches the light again and retries it every frame.
+				if (latchModeChanged)
+					st->bakePoseValid = false;
+				st->latchRetryFrames = latchModeChanged ? SplitLatchBackoff::kInitialRetryFrames : SplitLatchBackoff::NextRetryFrames(st->latchRetryFrames);
 				s_splitLatchRetryTotal.fetch_add(1, std::memory_order_relaxed);
 			}
 			if (split && !repeatThisFrame) {
@@ -1351,15 +1753,24 @@ namespace ShadowCasterManager
 				// otherwise bakes every light in the same few frames and
 				// starves the redraw budget. Deferred bakes stay queued; with
 				// no valid seed the light renders full instead.
+				const bool seedFits = staticValid && !st->bakeStale && SplitPoseMatches(light, *st);
 				if (mode == CasterPass::StaticOnly &&
-					s_staticBakeCount.load(std::memory_order_relaxed) >= 2u) {
+					(s_staticBakeCount.load(std::memory_order_relaxed) >= 2u ||
+						(slotInRange && DefersBakeForPose(NeedsPose(s_lights.Lights[slotIndex]), NeedsPlayerPose(s_lights.Lights[slotIndex]), seedFits,
+											st->mismatchStreak >= kMismatchesToRebake)))) {
 					st->bakeQueued = true;
-					if (staticValid && !st->bakeStale) {
+					if (seedFits) {
 						mode = CasterPass::DynamicOnly;
 					} else {
 						mode = CasterPass::All;
 						st->fullThisFrame = true;
 					}
+				}
+				// Past the copy tolerance only a reprojection can seed the tile, and a movers-only accumulate cannot add
+				// the still casters back, so a light that cannot be reprojected renders full.
+				if (mode == CasterPass::DynamicOnly && BakeBeyondCopyTolerance(light, *st) && !PrepareStaticWarp(slotIndex)) {
+					mode = CasterPass::All;
+					st->fullThisFrame = true;
 				}
 				bool staleOnlyBake = false;
 				if (mode == CasterPass::StaticOnly) {
@@ -1369,6 +1780,8 @@ namespace ShadowCasterManager
 						s_splitLatchMismatchTotal.fetch_add(1, std::memory_order_relaxed);
 					if (auto* ni = light->light.get()) {
 						st->bakePos = ShadowOrigin(ni);
+						st->bakeAtRest = StaticFromRest(light);
+						st->bakeRest = RestOrigin(ni);
 						st->bakePinned = ShadowsFromRest();
 						if (TolerantSplit()) {
 							// A pinned bake renders from the shadow camera's pose, not the live light's.
@@ -1410,12 +1823,17 @@ namespace ShadowCasterManager
 				// re-hash on every flicker jitter, queueing a rebake per flicker.
 				s_visitStaticHash = 0x9e3779b97f4a7c15ull;
 				if (auto* ni = light->light.get())
-					s_visitStaticHash = FoldLightPose(s_visitStaticHash, ni, 16.0f);
+					s_visitStaticHash = FoldLightPose(s_visitStaticHash, ni, 16.0f, TolerantSplit() ? RestOrigin(ni) : ShadowOrigin(ni));
+				s_visitSteadyCenter = st->bakeRest;
+				s_visitSteadyRadius = std::numeric_limits<float>::max();
+				if (auto* ni = light->light.get(); ni && st->bakePoseValid && TolerantSplit())
+					s_visitSteadyRadius = SteadyBakeReach(st->bakeRadius, FlickerRadiusBand(FlickerIntensityAmplitude(ni)), ShadowMovementAmplitude(ni), kSplitRadiusTolerance);
 				s_visitBakeEpoch = st->bakeEpoch;
 			}
 			if (!repeatThisFrame)
 				st->accumMode = mode;
 			s_visitBakeStale = false;
+			s_visitRim.clear();
 			s_visitDynamicCount.store(0, std::memory_order_relaxed);
 			s_visitStaticCount.store(0, std::memory_order_relaxed);
 			s_cullPassMode.store(static_cast<int>(mode), std::memory_order_relaxed);
@@ -1460,14 +1878,56 @@ namespace ShadowCasterManager
 			}
 			if (s_lightAccumFrame.size() > 512)
 				std::erase_if(s_lightAccumFrame, [&](const auto& kv) { return kv.second.frame != accumFrame; });
+			bool narrowWalk = false;
 			if (!skipAccumulate) {
 				// Rebuild missed attachments: the engine attaches geometry once
 				// per geometry (kRenderUse latch), so a light created after scene
 				// attach otherwise casts nothing forever.
 				s_healAttached.clear();
-				s_accumRebuildAttach.store(light->geomList.empty(), std::memory_order_relaxed);
-				s_cpuAccumUs.fetch_add(TimeUs([&] { light->Accumulate(idx, idx, nullptr); }), std::memory_order_relaxed);
-				s_accumRebuildAttach.store(false, std::memory_order_relaxed);
+				s_visitMoverRefs.clear();
+				s_visitMoverSeen.clear();
+				s_visitMoverUnrooted = false;
+				// Only a split light on flat takes the movers-only walk, so only its full walk records the movers.
+				s_visitCollectMovers = mode != CasterPass::All && !globals::game::isVR;
+				const bool owesPose = slotIndex >= 0 && slotIndex < s_lights.Size && NeedsPose(s_lights.Lights[slotIndex]);
+				std::optional<std::uint64_t> sceneHash;
+				if (owesPose && !globals::game::isVR && mode == CasterPass::DynamicOnly && !repeatThisFrame && s_settings.CasterCullAngularMin <= 0.0f) {
+					auto outcome = MoverWalk::kMovers;
+					if (nowFrame - st->moversFrame > kMoverListFrames) {
+						outcome = MoverWalk::kStaleList;
+					} else if (st->moversUnrooted) {
+						outcome = MoverWalk::kUnrooted;
+					} else if (st->mismatchStreak != 0) {
+						// Only whole walks count toward a rebake.
+						outcome = MoverWalk::kSceneChanged;
+					} else if (sceneHash = ComputeSceneGeomHash(light, st->moverRefs); *sceneHash != st->sceneGeomHash) {
+						outcome = MoverWalk::kSceneChanged;
+					} else {
+						s_cpuAccumUs.fetch_add(TimeUs([&] { narrowWalk = AccumulateMovers(light, idx, st->moverRefs); }), std::memory_order_relaxed);
+						if (!narrowWalk)
+							outcome = MoverWalk::kNoRoots;
+					}
+					s_moverWalkByOutcome[static_cast<int>(outcome)].fetch_add(1, std::memory_order_relaxed);
+				}
+				if (!narrowWalk) {
+					const bool healing = light->geomList.empty();
+					s_accumRebuildAttach.store(healing, std::memory_order_relaxed);
+					s_cpuAccumUs.fetch_add(TimeUs([&] { light->Accumulate(idx, idx, nullptr); }), std::memory_order_relaxed);
+					s_accumRebuildAttach.store(false, std::memory_order_relaxed);
+					// The hash taken before the walk still holds when the walk attached nothing and met the same movers.
+					if (s_visitCollectMovers) {
+						const bool hashHolds = sceneHash && !healing && st->moverRefs == s_visitMoverRefs;
+						st->moverRefs = s_visitMoverRefs;
+						st->moversUnrooted = s_visitMoverUnrooted;
+						st->moversFrame = nowFrame;
+						if (owesPose)
+							st->sceneGeomHash = hashHolds ? *sceneHash : ComputeSceneGeomHash(light, st->moverRefs);
+					} else {
+						// No mover list was recorded, so the next movers-only walk waits for a full walk that records one.
+						st->moversFrame = 0;
+						st->moversUnrooted = true;
+					}
+				}
 				s_cpuAccumN.fetch_add(1, std::memory_order_relaxed);
 				s_splitAccumByMode[static_cast<int>(mode)].fetch_add(1, std::memory_order_relaxed);
 				if (mode == CasterPass::DynamicOnly)
@@ -1478,9 +1938,20 @@ namespace ShadowCasterManager
 			if (!skipAccumulate)
 				st->sawDynamicLastAccum = s_visitDynamicCount.load(std::memory_order_relaxed) != 0;
 			if (split && !repeatThisFrame) {
-				st->pendingHash = s_visitStaticHash;
-				if (mode == CasterPass::StaticOnly && !skipAccumulate)
+				// A movers-only walk sees only the statics under its roots, so the full walk's static hash, rim and mismatch count stand.
+				if (!narrowWalk)
+					st->pendingHash = s_visitStaticHash;
+				bool rimUntested = false;
+				if (mode == CasterPass::StaticOnly && !skipAccumulate) {
 					st->bakeSawStatic = s_visitStaticCount.load(std::memory_order_relaxed) != 0;
+					std::swap(st->bakedRim, s_visitRim);
+					st->rimDiffers = false;
+				} else if (auto* ni = light->light.get(); ni && !skipAccumulate && !narrowWalk) {
+					const Sphere<RE::NiPoint3> bake{ st->bakePos, st->bakeRadius };
+					const Sphere<RE::NiPoint3> live{ ShadowOrigin(ni), ni->GetLightRuntimeData().radius.x };
+					st->rimDiffers = SharedRimHash(s_visitRim, bake, live) != SharedRimHash(st->bakedRim, bake, live);
+					rimUntested = RimPastReach(st->bakedRim, live);
+				}
 				if (mode == CasterPass::DynamicOnly && s_visitBakeStale) {
 					st->bakeQueued = true;
 					st->bakeStale = true;
@@ -1488,14 +1959,15 @@ namespace ShadowCasterManager
 				// Queue a rebake only once the hash divergence PERSISTS (3
 				// accumulates), so a flickering hash that oscillates back to the
 				// baked value doesn't rebake, but a genuine set change does.
-				if (mode == CasterPass::DynamicOnly && st->pendingHash != bakedHash) {
-					if (st->mismatchStreak < 0xFF)
+				if (mode == CasterPass::DynamicOnly && (st->pendingHash != bakedHash || st->rimDiffers)) {
+					if (!narrowWalk && st->mismatchStreak < 0xFF)
 						st->mismatchStreak++;
 					// staticEmpty bypasses the hysteresis: it protects a GOOD
 					// cache, not one that was never good.
-					if (staticEmpty || st->mismatchStreak >= 3)
+					if (staticEmpty || st->mismatchStreak >= kMismatchesToRebake)
 						st->bakeQueued = true;
-				} else {
+				} else if (!narrowWalk && !(st->mismatchStreak != 0 && rimUntested)) {
+					// A dimmer flame cannot see a rim caster that went missing, so it leaves a started confirmation standing.
 					st->mismatchStreak = 0;
 				}
 				s_cullPassMode.store(static_cast<int>(CasterPass::All), std::memory_order_relaxed);
@@ -1754,20 +2226,27 @@ namespace ShadowCasterManager
 		return pin && GetFlickerMode() == 1;
 	}
 
-	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot);
+	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot, bool beyondCopy);
 
 	/// Seeds the live tile with the cached static depth: reprojected to the live origin in the
-	/// warped flicker mode, otherwise copied (rescaled for radius drift).
-	static void SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, const SplitState& st)
+	/// warped flicker mode, otherwise copied (rescaled for radius drift). True when reprojected.
+	static bool SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, const SplitState& st)
 	{
-		if (TolerantSplit() && GetFlickerMode() == 2 && st.bakeInvProjValid && light->GetIsParabolicLight() && WarpIsVisible(light, st, slot)) {
+		if (TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && st.bakeInvProjValid && light->GetIsParabolicLight() &&
+			WarpIsVisible(light, st, slot, BakeBeyondCopyTolerance(light, st))) {
 			const auto* ni = light->light.get();
-			float liveProj[16], liveInv[16];
-			if (ni && GetLightProjection(light, liveProj, liveInv) &&
-				WarpStaticTileToLive(slot, st.bakeInvProj, liveProj, st.bakeRadius, ni->GetLightRuntimeData().radius.x, light->shadowMapCount == 2 ? 2u : 1u))
-				return;
+			RE::NiPoint3 livePos;
+			if (ni && GetShadowCameraPos(light, livePos)) {
+				// The engine writes the light's own matrix only as it draws the map: here that one still has the last redraw's pose.
+				const auto moved = livePos - st.bakeCameraPos;
+				float liveProj[16];
+				MoveLightProjection(st.bakeProj, moved.x, moved.y, moved.z, liveProj);
+				if (WarpStaticTileToLive(slot, st.bakeInvProj, liveProj, st.bakeRadius, ni->GetLightRuntimeData().radius.x, light->shadowMapCount == 2 ? 2u : 1u))
+					return true;
+			}
 		}
 		CopyStaticTileToLive(slot, StaticDepthScale(light, st));
+		return false;
 	}
 
 	// Run UpdateCamera + EnableLight + the validity scan in one SEH region: EnableLight can read a
@@ -1802,6 +2281,7 @@ namespace ShadowCasterManager
 			return usable;
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 			// SEH skips WithCarrierFacing's scope_exit destructor; the extra ref keeps the node alive for this restore.
+			RestoreMoverWalkRoots();
 			if (facedNode) {
 				facedNode->world.rotate = facedRotate;
 				facedNode->world.translate = facedTranslate;
@@ -1809,19 +2289,6 @@ namespace ShadowCasterManager
 			}
 			LogShadowSehCatch(e.Light);
 			return false;
-		}
-	}
-
-	static void ReserveFocusShadowSlots()
-	{
-		ZoneScopedN("SCM::Scheduler::ReserveFocus");
-		// Reserve pool slots matching the engine's focus-shadow actor count;
-		// eject any point light occupying a slot the engine now claims for
-		// focus rendering (reassigned to a free slot, or falls through to excess).
-		s_focusShadowSlots = std::clamp(GetFocusShadowActorCount(), 0, kFocusShadowMaxSlots);
-		for (int i = kFocusShadowBaseSlotIndex; i < kFocusShadowBaseSlotIndex + s_focusShadowSlots && i < s_lights.Size; ++i) {
-			if (s_lights.Lights[i].Light)
-				s_lights.Lights[i].Clear();
 		}
 	}
 
@@ -1854,18 +2321,15 @@ namespace ShadowCasterManager
 	static void ScrubFocusShadowFlags(RE::ShadowSceneNode* ssn)
 	{
 		ZoneScopedN("SCM::Scheduler::ScrubFocus");
-		// Extended mode: scrub drawFocusShadows on every active light and the sun --
-		// a stale flag on a parabolic light in slot [4..7] sends
-		// BSShadowParabolicLight::Render into its focus loop on a non-directional
-		// light and CTDs. Belt-and-braces alongside the SetupResources patches.
-		if (s_settings.ShadowLightCount > 4) {
-			for (auto& sp : ssn->GetRuntimeData().activeShadowLights) {
-				if (auto* l = sp.get())
-					ShadowField(l, drawFocusShadows) = false;
-			}
-			if (auto* sun2 = ssn->GetRuntimeData().sunShadowDirLight)
-				ShadowField(sun2, drawFocusShadows) = false;
+		// Unconditionally clear drawFocusShadows: a stale flag sends
+		// BSShadowDirectionalLight/ParabolicLight::Render into focus rendering with
+		// unallocated accumulators and CTDs without a crashlog.
+		for (auto& sp : ssn->GetRuntimeData().activeShadowLights) {
+			if (auto* l = sp.get())
+				ShadowField(l, drawFocusShadows) = false;
 		}
+		if (auto* sun2 = ssn->GetRuntimeData().sunShadowDirLight)
+			ShadowField(sun2, drawFocusShadows) = false;
 	}
 
 	static void ScoreShadowCandidates(RE::ShadowSceneNode* ssn, RE::NiCamera* camera,
@@ -1992,27 +2456,34 @@ namespace ShadowCasterManager
 	/// Latest per-candidate visibility audit, refilled only while diagnostics are wanted.
 	static std::vector<SchedSnapshot::LightVisibility> s_visAudit;
 
+	static Util::WorldCameraData s_worldCamera;
+	static bool s_hasWorldCamera = false;
+
 	/// Tests a sphere against the four side planes and the eye plane of every eye's view-projection,
 	/// independent of the engine's own frustum flag. `centre` is world space.
 	static bool OwnSphereInFrustum(const RE::NiPoint3& centre, float radius, float& nearestEyeDistance)
 	{
+		if (!s_hasWorldCamera) {
+			nearestEyeDistance = 0.0f;
+			return true;
+		}
 		const int eyes = Util::EyeCount();
 		bool inside = false;
 		nearestEyeDistance = FLT_MAX;
 		for (int eye = 0; eye < eyes; ++eye) {
-			const auto view = Util::GetCameraData(eye);
-			const auto rel = centre - Util::GetEyePosition(eye);
+			const auto& view = s_worldCamera.eyes[eye];
+			const auto rel = centre - view.posAdjust;
 			nearestEyeDistance = std::min(nearestEyeDistance, std::sqrt(rel.x * rel.x + rel.y * rel.y + rel.z * rel.z));
-			const auto& m = view.viewProjMat;
+			const auto& m = view.viewProjUnjittered;
 			bool eyeInside = true;
 			for (int side = 0; side < 5 && eyeInside; ++side) {
 				const int axis = side >> 1;
 				const float sign = (side & 1) ? -1.0f : 1.0f;
 				const float axisScale = side < 4 ? sign : 0.0f;
-				const float px = m.m[0][3] + axisScale * m.m[0][axis];
-				const float py = m.m[1][3] + axisScale * m.m[1][axis];
-				const float pz = m.m[2][3] + axisScale * m.m[2][axis];
-				const float pw = m.m[3][3] + axisScale * m.m[3][axis];
+				const float px = m.m[3][0] + axisScale * m.m[axis][0];
+				const float py = m.m[3][1] + axisScale * m.m[axis][1];
+				const float pz = m.m[3][2] + axisScale * m.m[axis][2];
+				const float pw = m.m[3][3] + axisScale * m.m[axis][3];
 				const float len = std::sqrt(px * px + py * py + pz * pz);
 				if (len <= 0.0f)
 					continue;
@@ -2025,12 +2496,12 @@ namespace ShadowCasterManager
 	}
 
 	/// True when reprojecting the cached static tile would move the light's shadow edge by
-	/// more than a pixel on screen; otherwise the plain copy is visually indistinguishable.
-	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot)
+	/// more than a pixel on screen and the tile is seen; always past the copy tolerance.
+	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot, bool beyondCopy)
 	{
 		if (!s_settings.WarpVisibilityGate)
 			return true;
-		if (s_settings.WarpZeroDemandSkip && slot >= 0 && slot < s_lights.Size && DemandSampleUsable()) {
+		if (!beyondCopy && s_settings.WarpZeroDemandSkip && slot >= 0 && slot < s_lights.Size && DemandSampleUsable()) {
 			const auto& entry = s_lights.Lights[slot];
 			const int32_t demandSlot = DemandSlotFor(entry);
 			if (entry.Light == light && demandSlot >= 0 && s_shadowDemand.maxLatest[demandSlot] <= kDemandUntouchedMaxRaw &&
@@ -2045,7 +2516,7 @@ namespace ShadowCasterManager
 		const float drift = std::sqrt(ShadowOrigin(ni).GetSquaredDistance(st.bakePos));
 		const float radius = ni->GetLightRuntimeData().radius.x;
 		float nearestEyeDistance = 0.0f;
-		if (!OwnSphereInFrustum(ni->world.translate, radius, nearestEyeDistance)) {
+		if (!OwnSphereInFrustum(ni->world.translate, radius, nearestEyeDistance) && !beyondCopy) {
 			s_warpsSkippedOffscreen.fetch_add(1, std::memory_order_relaxed);
 			s_warpGate.erase(reinterpret_cast<uintptr_t>(light));
 			return false;
@@ -2057,10 +2528,10 @@ namespace ShadowCasterManager
 		float edgeErrPx = 0.0f;
 		for (int eye = 0; eye < eyes; ++eye) {
 			const float focalPx = 0.5f * eyeWidthPx * std::abs(globals::game::frameBufferCached.GetCameraProjUnjittered(eye)._11);
-			edgeErrPx = std::max(edgeErrPx, drift * focalPx / d);
+			edgeErrPx = std::max(edgeErrPx, WarpEdgeShiftPx(drift, radius, kWarpNearOccluderUnits, focalPx, d));
 		}
 		auto& gate = s_warpGate[reinterpret_cast<uintptr_t>(light)];
-		if (edgeErrPx > kWarpEdgeErrOnPx) {
+		if (beyondCopy || edgeErrPx > kWarpEdgeErrOnPx) {
 			gate.active = true;
 			gate.belowStreak = 0;
 		} else if (edgeErrPx < kWarpEdgeErrOffPx) {
@@ -2116,18 +2587,16 @@ namespace ShadowCasterManager
 		RE::BSCullingProcess* globalCull = globalCullingProcesses.empty() ? nullptr : globalCullingProcesses.front();
 
 		int wantCount = 0;
-		const auto seat = [&wantCount](CandidateLight& c) {
+		const auto seat = [&wantCount](CandidateLight& c, bool inView = true) {
 			// Impact floor: a below-floor light converts to a non-shadow light
 			// (keeps diffuse via clusters, drops redraw), same path as over-budget.
 			if (c.belowFloor) {
 				c.excess = true;
-			}
-			// Effective point-light capacity excludes engine-claimed focus shadow slots.
-			else if (wantCount < s_settings.ShadowLightCount - s_focusShadowSlots) {
+			} else if (wantCount < s_settings.ShadowLightCount) {
 				c.chosen = true;
 				wantCount++;
 				ResumeAfterRelease(c.light);
-			} else if (s_settings.FadeShadowSwaps && HoldForFadeOut(c.light)) {
+			} else if (inView && s_settings.FadeShadowSwaps && HoldForFadeOut(c.light)) {
 				// Kept past the count while it fades out; the newcomer finds no free slot until then.
 				c.chosen = true;
 				c.fadingOut = true;
@@ -2138,18 +2607,6 @@ namespace ShadowCasterManager
 		// Lights the camera has left are seated after every light still in view, so turning back never waits out their hold.
 		static std::vector<CandidateLight*> heldOffView;
 		heldOffView.clear();
-		// Only the strongest valid lights reaching the player, up to the cap, keep their place ahead; the rest are seated by score
-		// among the other lights, so the lights in view still get slots.
-		const int protectionCap = PlayerProtectionCap(s_settings.ShadowLightCount);
-		int protectedKept = 0;
-		static std::vector<CandidateLight*> pastCap;
-		pastCap.clear();
-		size_t nextPastCap = 0;
-		const auto ranksAbove = [](const CandidateLight* a, const CandidateLight& b) {
-			if (a->score != b.score)
-				return a->score > b.score;
-			return reinterpret_cast<uintptr_t>(a->light) < reinterpret_cast<uintptr_t>(b.light);
-		};
 
 		// Per-candidate UpdateCamera vfunc + portal-graph visibility walk
 		// + chosen/excess tagging. Captured separately so memoization or
@@ -2254,23 +2711,10 @@ namespace ShadowCasterManager
 					}
 				}
 
-				if (c.playerProtected) {
-					if (protectedKept >= protectionCap) {
-						c.playerProtected = false;
-						pastCap.push_back(&c);
-						continue;
-					}
-					++protectedKept;
-				} else {
-					while (nextPastCap < pastCap.size() && ranksAbove(pastCap[nextPastCap], c))
-						seat(*pastCap[nextPastCap++]);
-				}
 				seat(c);
 			}
-			while (nextPastCap < pastCap.size())
-				seat(*pastCap[nextPastCap++]);
 			for (auto* held : heldOffView) {
-				seat(*held);
+				seat(*held, false);
 				// One that found no slot has no shadow left to keep, so its tile may go to the lights in view.
 				if (!held->chosen)
 					s_cameraHold.erase(held->light);
@@ -2315,7 +2759,7 @@ namespace ShadowCasterManager
 					s_schedDiag.candidates_chosen++;
 				if (c.excess)
 					s_schedDiag.candidates_excess++;
-				if (c.playerProtected) {
+				if (c.playerProtected && !c.invalid) {
 					s_schedDiag.player_protected++;
 					s_playerProtectedTotal.fetch_add(1, std::memory_order_relaxed);
 					if (c.excess) {
@@ -2496,8 +2940,7 @@ namespace ShadowCasterManager
 					// A tile can be parked at any light-free index; reclaim it only inside the point range.
 					if (ownerIdx >= pointFirst && ownerIdx < pointEnd && !s_lights.Lights[ownerIdx].Light) {
 						s_lights.Lights[ownerIdx].Light = c.light;
-						if (s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps)
-							s_lights.Lights[ownerIdx].FadeStartSeconds = Util::GetNowSecs();
+						s_lights.Lights[ownerIdx].fadeOnAdmit = s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps;
 						reclaimed = true;
 					}
 				}
@@ -2529,12 +2972,11 @@ namespace ShadowCasterManager
 					s_splitState.erase(splitIt);
 				}
 				if (auto* ni = cp->light->light.get()) {
-					s_fadedOutLights.erase(ni);
+					s_lights.Lights[idx].fadeOnAdmit = s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps;
 					ResetScoreAnchor(ni);
 					s_hashRadiusAnchor.erase(ni);
 				}
 				s_lights.Lights[idx].Light = cp->light;
-				s_lights.Lights[idx].fadeOnAdmit = s_settings.FadeShadowSwaps;
 			}
 
 			// Update sun slot (slot 0).
@@ -2694,19 +3136,19 @@ namespace ShadowCasterManager
 				cameraHoldSkips.push_back(&e);
 				continue;
 			}
-			if (e.ReleaseStartSeconds >= 0.0) {
+			if (e.ReleaseStartSeconds >= 0.0 && !NeedsPose(e)) {
 				e.skippedThisFrame = true;
 				continue;
 			}
 			// Honour AllowDrawNewLight: when disabled, brand-new entries wait for the
 			// next frame instead of competing for this frame's budget.
-			if (!e.playerProtected && !s_settings.AllowDrawNewLight && e.LastDrawnFrame < 0) {
+			if (DeferNewShadowLight(e.LastDrawnFrame, s_settings.AllowDrawNewLight, e.playerProtected)) {
 				newLightSkips.push_back(&e);
 				continue;
 			}
 			// Empty-dynamic sleep: a moverless light with a valid, fresh static bake
 			// would redraw an identical tile, so skip entirely and sample the cached tile.
-			if (SleepSkipEligible(e, i, now)) {
+			if (!NeedsPose(e) && SleepSkipEligible(e, i, now)) {
 				s_schedDiag.sleep_skips++;
 				s_sleepSkipTotal.fetch_add(1, std::memory_order_relaxed);
 				e.skippedThisFrame = true;
@@ -2717,7 +3159,7 @@ namespace ShadowCasterManager
 			// Zero-demand skip, tested after sleep so the two never double-count.
 			// schedDirty stays at its last value so a wrongly-skipped truly-dirty
 			// light still shows starvation risk; skippedThisFrame freezes the stall counter.
-			if (!e.playerProtected && DemandSkipEligible(e, i, now)) {
+			if (!e.playerProtected && !NeedsPose(e) && DemandSkipEligible(e, i, now)) {
 				s_schedDiag.demand_skips++;
 				s_demandSkipTotal.fetch_add(1, std::memory_order_relaxed);
 				e.skippedThisFrame = true;
@@ -3085,7 +3527,8 @@ namespace ShadowCasterManager
 		if (e->LastDrawnFrame < 0) {
 			const auto* ni = e->Light ? e->Light->light.get() : nullptr;
 			PruneIfOversized(s_everHadShadow, 1024);
-			if (!ni || s_everHadShadow.insert(ni).second || e->fadeOnAdmit)
+			const bool firstShadow = !ni || s_everHadShadow.insert(ni).second;
+			if ((firstShadow || e->fadeOnAdmit) && !(AtlasActive() && HasSampledShadowForOwner(ni)))
 				e->FadeStartSeconds = Util::GetNowSecs();
 		}
 		e->fadeOnAdmit = false;
@@ -3093,6 +3536,31 @@ namespace ShadowCasterManager
 		// Consumed by the next scoring pass to tell a genuine tile-invalid
 		// failure apart from a light that simply hasn't been tried yet.
 		e->awaitingTileResult = true;
+	}
+
+	/// Redraws each seated light in a_lights still showing a moving body's last pose, past the budget once it is spent: one left
+	/// for a later frame darkens the body for a frame.
+	static void FollowPoses(const std::vector<LightEntry*>& a_lights, int32_t now, int& maxRedraw, int32_t& budgetRemain,
+		bool a_latchGeomHash)
+	{
+		for (auto* e : a_lights) {
+			// The tile being sampled, not a staged promotion's: the sampled one still shows the old pose.
+			AtlasRectUV sampled{};
+			if (e->RedrawFrame || !NeedsPose(*e) || !GetSlotAtlasRectUV(e->Index, sampled) ||
+				DeferNewShadowLight(e->LastDrawnFrame, s_settings.AllowDrawNewLight, e->playerProtected))
+				continue;
+			const int32_t cost = s_budget.GetCost(e->Light);
+			if (maxRedraw <= 0 || cost > budgetRemain) {
+				s_schedDiag.player_forced_past_budget++;
+				s_playerForcedPastBudgetTotal.fetch_add(1, std::memory_order_relaxed);
+			}
+			budgetRemain -= cost;
+			--maxRedraw;
+			e->RedrawFrame = true;
+			AdmitRedraw(e, now);
+			if (a_latchGeomHash)
+				e->lastGeomHash = e->pendingGeomHash;
+		}
 	}
 
 	/// Sorts `pending` by admission priority and admits candidates until
@@ -3142,6 +3610,11 @@ namespace ShadowCasterManager
 				continue;
 			int32_t budgetEstimate = s_budget.GetCost(e->Light);
 			if (e->playerProtected && (maxRedraw <= 0 || budgetEstimate > budgetRemain)) {
+				AtlasTileTexels held{};
+				if (!isFirst && AtlasActive() && GetSlotTileTexels(e->Index, held) && held.contentValid) {
+					anyCostRejected |= budgetEstimate > budgetRemain;
+					continue;
+				}
 				s_schedDiag.player_forced_past_budget++;
 				s_playerForcedPastBudgetTotal.fetch_add(1, std::memory_order_relaxed);
 			}
@@ -3202,7 +3675,7 @@ namespace ShadowCasterManager
 				};
 
 				for (auto* e : pending) {
-					if (DemandSkipCandidate(*e))
+					if (!NeedsPose(*e) && DemandSkipCandidate(*e))
 						continue;
 					if (cfMaxRedraw <= 0 || cfBudget <= 0)
 						break;
@@ -3299,6 +3772,18 @@ namespace ShadowCasterManager
 		bool isFirst = true;
 		int32_t now = *globals::game::frameCounter;
 
+		const bool followsPose = AtlasActive() && s_settings.ProtectPlayerShadows && globals::game::player;
+		if (!followsPose)
+			ForgetPlayerPose();
+		const bool playerMoving = followsPose && PoseChanging(*globals::game::player, s_playerPose);
+		if (playerMoving || s_playerWasMoving)
+			s_lastPlayerMotionFrame = now;
+		s_playerWasMoving = playerMoving;
+		if (AtlasActive() && s_settings.ProtectPlayerShadows)
+			TrackActorPoses(now);
+		else
+			s_actorPoses.clear();
+
 		// Maintains the per-slot consecutive-absence streak, consumed by the audit's
 		// Q2 counterfactual, the real hard skip, and occlusionConfidence further down.
 		const bool auditDemand = s_shadowDemand.instrumentation;
@@ -3393,8 +3878,16 @@ namespace ShadowCasterManager
 					cfBudgetStart, cfIsFirstStart, anyCostRejected, starvationFloorFrames);
 			}
 
+			// Before the pose follow, which its replay does not make.
 			AuditDemandCounterfactual(auditDemand, pending, highPrioritySkips, cfMaxRedrawStart, cfBudgetStart,
 				cfIsFirstStart, starvationFloorFrames, maxRedraw, budgetRemain, anyCostRejected, now);
+			if (AtlasActive())
+				FollowPoses(pending, now, maxRedraw, budgetRemain, true);
+		} else if (AtlasActive()) {
+			// With no budget the pass is skipped, but a seated light still showing a moving body's last pose is redrawn.
+			static std::vector<LightEntry*> seated;
+			GatherSeatedLights(seated, true);
+			FollowPoses(seated, now, maxRedraw, budgetRemain, false);
 		}
 	}
 
@@ -3553,6 +4046,9 @@ namespace ShadowCasterManager
 
 						auto* lightSnapshot = e.Light;  // value snapshot for budget pairing
 						s_budget.BeginLight(lightSnapshot, 0);
+						// Gathered before the SEH region: a fault there would leave the projectile lock held.
+						if (!globals::game::isVR && NeedsPose(e))
+							MoverRootsThisPass();
 						// EnableLight can null e.Light or free the BSShadowLight mid-call (then read
 						// shadowMapCount from it) -> AV. SafeEnableAndValidate catches it (noinline SEH).
 						bool stillUsable;
@@ -3889,6 +4385,8 @@ namespace ShadowCasterManager
 				snap.passRegRingsPromotedTotal = s_passRegRingsPromotedTotal.load(std::memory_order_relaxed);
 				for (size_t i = 0; i < std::size(snap.splitAccumByMode); ++i)
 					snap.splitAccumByMode[i] = s_splitAccumByMode[i].load(std::memory_order_relaxed);
+				for (size_t i = 0; i < std::size(snap.moverWalkByOutcome); ++i)
+					snap.moverWalkByOutcome[i] = s_moverWalkByOutcome[i].load(std::memory_order_relaxed);
 				snap.splitLatchMismatchTotal = s_splitLatchMismatchTotal.load(std::memory_order_relaxed);
 				snap.splitLatchWindowTotal = s_splitLatchWindowTotal.load(std::memory_order_relaxed);
 				snap.splitLatchRetryTotal = s_splitLatchRetryTotal.load(std::memory_order_relaxed);
@@ -4034,13 +4532,18 @@ namespace ShadowCasterManager
 			return;
 		struct Guard
 		{
-			~Guard() { s_inSchedule.store(false, std::memory_order_release); }
+			~Guard()
+			{
+				ReleaseMoverRootsOfPass();
+				s_inSchedule.store(false, std::memory_order_release);
+			}
 		} guard;
 
 		// Marks a genuine attempt, ahead of every early return below -- an early
 		// return leaves s_cameraHoldGeneration behind, correctly marking the hold
 		// set stale for this frame's readers instead of silently reusing an older one.
 		++s_scheduleGeneration;
+		s_hasWorldCamera = false;
 
 		// Advance once per frame, before accumulate and render-split, so a caster
 		// classifies identically across both (a mid-frame bump would double-count).
@@ -4075,6 +4578,10 @@ namespace ShadowCasterManager
 		// ClearLightArrays frees the lights but doesn't shrink activeShadowLights, so
 		// scoring it now touches freed memory. Load-bearing: don't remove this return.
 		if (s_pendingSessionReset.exchange(false, std::memory_order_acquire)) {
+			s_lastPlayerMotionFrame = -1;
+			s_playerWasMoving = false;
+			ForgetPlayerPose();
+			s_actorPoses.clear();
 			s_everHadShadow.clear();
 			s_fadedOutLights.clear();
 			s_lastValidFrame.clear();
@@ -4118,8 +4625,6 @@ namespace ShadowCasterManager
 		                      s_schedDumpFrames.load(std::memory_order_relaxed) > 0;
 		s_casterCountersEnabled.store(wantDiag, std::memory_order_relaxed);
 
-		ReserveFocusShadowSlots();
-
 		// Do NOT clear shadowLightsAccum or reset the slot counter here:
 		// ResetCalculatedShadowCasterLights (called before this hook) already did that
 		// and installed the sun at slot 0; re-clearing wipes the sun's cascade.
@@ -4137,6 +4642,8 @@ namespace ShadowCasterManager
 		// list is the same shape size each call (a few hundred lights at most).
 		static std::vector<CandidateLight> candidates;
 
+		// Shadow draws can bind a different view between scheduling and the warp decision.
+		s_hasWorldCamera = Util::GetWorldCameraData(s_worldCamera);
 		ScoreShadowCandidates(ssn, camera, sunLight, candidates);
 
 		{
@@ -4147,6 +4654,19 @@ namespace ShadowCasterManager
 			ValidateCandidates(camera, wantDiag, candidates);
 
 			UpdatePoolMembership(ssn, sunLight, candidates);
+
+			if (ShadowMeshExclusions::ConsumeShadowRefresh()) {
+				const auto end = std::min(s_lights.Size, s_lights.PointLightEnd(s_settings.ShadowLightCount));
+				for (int slot = s_lights.PointLightFirst(); slot < end; ++slot) {
+					auto& entry = s_lights.Lights[slot];
+					if (entry.Light && !entry.Light->GetIsParabolicLight())
+						continue;
+					FreeSlotTile(slot);
+					s_splitState.erase(entry.Light);
+					entry.LastDrawnFrame = FrameAfterCasterRefresh(entry.LastDrawnFrame);
+					entry.lastGeomHash = 0;
+				}
+			}
 
 			double budget = ComputeRedrawBudget();
 			s_redrawnLightsThisFrame = 0;
@@ -4344,8 +4864,8 @@ namespace ShadowCasterManager
 							// A skipped bake leaves the static tile blank: drop the slot's static cache and re-arm.
 							if (rendered) {
 								MarkSlotStaticRendered(i, st.pendingHash, st.bakeSawStatic);  // atlas slot = source of truth
-								float bakeProj[16];
-								st.bakeInvProjValid = GetLightProjection(e.Light, bakeProj, st.bakeInvProj);
+								st.bakeInvProjValid = GetLightProjection(e.Light, st.bakeProj, st.bakeInvProj) &&
+								                      GetShadowCameraPos(e.Light, st.bakeCameraPos);
 								st.bakeEpoch = s_casterClassEpoch;
 								st.bakeStale = false;
 							} else
@@ -4390,9 +4910,10 @@ namespace ShadowCasterManager
 							const bool compositeKeepPrior = !composedContent &&
 							                                GetSlotTileTexels(i, liveTile) && liveTile.contentValid;
 							s_budget.BeginLight(e.Light, 1);
+							bool seedWarped = false;
 							if (compositeValid) {
 								if (!compositeKeepPrior)
-									SeedLiveTileFromStatic(i, e.Light, st);  // seed the tile with cached static depth
+									seedWarped = SeedLiveTileFromStatic(i, e.Light, st);  // seed the tile with cached static depth
 							} else {
 								if (!compositeKeepPrior)
 									ClearSlotTile(i);
@@ -4402,14 +4923,15 @@ namespace ShadowCasterManager
 							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);  // composite movers on top (no clear)
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_budget.EndLight(e.Light, 1);
-							if (!rendered && !compositeValid && !compositeKeepPrior)
+							// A reprojected seed already has this redraw's pose, the matrix it is sampled with does not.
+							if (!rendered && (!compositeValid || seedWarped) && !compositeKeepPrior)
 								InvalidateSlotTileContent(i);
 							// A movers-only frame (invalid seed) must not swap a staged promotion
 							// in: keep sampling the old complete tile until a seeded composite lands.
 							if (rendered && !compositeKeepPrior && composedContent) {
 								if (!resizeAfterComposite)
 									e.renderedScale = e.pendingScale;
-								MarkSlotTileRendered(i, compositeValid);
+								MarkSlotTileRendered(i, compositeValid, *globals::game::frameCounter);
 							}
 							if (resizeAfterComposite) {
 								// Staging a larger tile invalidates the static seed this draw was queued to use.
@@ -4444,7 +4966,7 @@ namespace ShadowCasterManager
 					// contentValid=false, so the sample side reads UNSHADOWED, never a
 					// degenerate (cleared) tile, even under high pressure.
 					if (!emptyRender)
-						MarkSlotTileRendered(i);
+						MarkSlotTileRendered(i, true, *globals::game::frameCounter);
 				}
 			}
 		}

@@ -191,7 +191,8 @@ void VolumetricShadows::Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11Shad
 						shadowTexture->GetDesc(&srcDesc);
 
 						// Dispatch downsample compute shader
-						ID3D11ShaderResourceView* csSrvs[2]{ shadowView, a_volumetricShadowMaps };
+						// VR can leave this target without an SRV; a null t1 reads 0 and zeroes the min.
+						ID3D11ShaderResourceView* csSrvs[2]{ shadowView, a_volumetricShadowMaps ? a_volumetricShadowMaps : shadowView };
 						context->CSSetShaderResources(0, 2, csSrvs);
 
 						context->CSSetSamplers(0, 1, &linearSampler);

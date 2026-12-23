@@ -102,6 +102,17 @@ namespace Random
 		return fmix(h);
 	}
 
+	/** @brief lowbias32 integer hash (Wellons, hash-prospector). */
+	uint lowbias32(uint x)
+	{
+		x ^= x >> 16u;
+		x *= 2146121005u;  // 0x7FEB352D
+		x ^= x >> 15u;
+		x *= 2221713035u;  // 0x846CA68B
+		x ^= x >> 16u;
+		return x;
+	}
+
 	uint pcg(inout uint state)
 	{
 		uint prevState = state;
@@ -272,6 +283,100 @@ namespace Random
 	///////////////////////////////////////////////////////////
 	// NOISES
 	///////////////////////////////////////////////////////////
+
+	/** @brief Stable noise for an integer cell. */
+	float CellNoise2D(int2 cell)
+	{
+		return float(iqint3(asuint(cell))) * (1.0f / 4294967296.0f);
+	}
+
+	/** @brief Lattice corners (00, 10, 01, 11) around a point and their cubic blend weights. */
+	struct NoiseCell
+	{
+		int4 x;
+		int4 y;
+		float2 weight;
+	};
+
+	/** @brief Finds the corners around p. mask wraps the lattice: a power-of-two period minus one. */
+	NoiseCell ValueNoiseCell(float2 p, int mask = -1)
+	{
+		const float2 base = floor(p);
+		const float2 f = p - base;
+		const int2 cell = int2(base);
+		NoiseCell result;
+		result.x = (cell.x + int4(0, 1, 0, 1)) & mask;
+		result.y = (cell.y + int4(0, 0, 1, 1)) & mask;
+		result.weight = f * f * (3.0 - 2.0 * f);
+		return result;
+	}
+
+	/** @brief Blends one value per corner, in NoiseCell order. */
+	float BlendNoiseCell(float4 values, float2 weight)
+	{
+		return lerp(lerp(values.x, values.y, weight.x), lerp(values.z, values.w, weight.x), weight.y);
+	}
+
+	/** @brief Interpolates cell noise with cubic smoothing weights. */
+	float ValueNoise2D(float2 p, int mask = -1)
+	{
+		const NoiseCell c = ValueNoiseCell(p, mask);
+		const float4 values = float4(CellNoise2D(int2(c.x.x, c.y.x)), CellNoise2D(int2(c.x.y, c.y.y)),
+			CellNoise2D(int2(c.x.z, c.y.z)), CellNoise2D(int2(c.x.w, c.y.w)));
+		return BlendNoiseCell(values, c.weight);
+	}
+
+	// Skip cells whose bounds cannot contain a closer feature.
+	void UpdateNearestVoronoiCell2D(inout uint seed, inout float distanceSquared, inout float2 offset, int2 cell, float2 gridPos)
+	{
+		float2 cellMin = float2(cell);
+		float2 cellOffset = clamp(gridPos, cellMin, cellMin + 1.0f) - gridPos;
+		if (dot(cellOffset, cellOffset) >= distanceSquared)
+			return;
+
+		uint3 hash = pcg3d(uint3(asuint(cell), 0u));
+		float2 candidateOffset = cellMin + float2(hash.xy) * (1.0f / 4294967296.0f) - gridPos;
+		float candidateDistanceSquared = dot(candidateOffset, candidateOffset);
+		if (candidateDistanceSquared < distanceSquared) {
+			distanceSquared = candidateDistanceSquared;
+			offset = candidateOffset;
+			seed = hash.z;
+		}
+	}
+
+	/** @brief Finds the nearest Voronoi feature in a 3x3 cell neighbourhood. */
+	void FindNearestVoronoi2D(float2 gridPos, out uint seed, out float distance, out float2 offset)
+	{
+		// Floor keeps the Voronoi grid continuous across negative world coordinates.
+		int2 gridCell = int2(floor(gridPos));
+		seed = 0u;
+		distance = 1.0e30f;
+		offset = float2(0.0f, 0.0f);
+		UpdateNearestVoronoiCell2D(seed, distance, offset, gridCell, gridPos);
+		[unroll] for (int y = -1; y <= 1; y++)
+		{
+			[unroll] for (int x = -1; x <= 1; x++)
+			{
+				if (x != 0 || y != 0)
+					UpdateNearestVoronoiCell2D(seed, distance, offset, gridCell + int2(x, y), gridPos);
+			}
+		}
+
+		distance = sqrt(distance);
+	}
+
+	/**
+	 * @brief Approximates Voronoi noise using only the containing cell's feature.
+	 * Shares the exact search's hash, so it matches wherever that feature is nearest.
+	 */
+	void GetVoronoiCellFeature2D(float2 gridPos, out uint seed, out float distance, out float2 offset)
+	{
+		int2 gridCell = int2(floor(gridPos));
+		uint3 hash = pcg3d(uint3(asuint(gridCell), 0u));
+		offset = float2(gridCell) + float2(hash.xy) * (1.0f / 4294967296.0f) - gridPos;
+		distance = length(offset);
+		seed = hash.z;
+	}
 
 	// https://www.shadertoy.com/view/slB3z3
 	float3 perlinGradient(uint hash)

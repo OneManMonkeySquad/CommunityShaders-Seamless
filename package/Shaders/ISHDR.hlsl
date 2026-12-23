@@ -3,6 +3,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 
 typedef VS_OUTPUT PS_INPUT;
@@ -150,6 +151,21 @@ float3 SampleVanillaBloomEnhanced(float2 uv)
 }
 #	endif
 
+#	if defined(BLEND)
+// The blend adds saturate(Param.x - color) * bloom, so bloom above 1 makes dark pixels brighter than lit ones.
+static const float VANILLA_BLOOM_CEILING = 0.5;
+
+float3 CompressBloom(float3 bloom, float threshold, float ceiling)
+{
+	float luminance = Color::RGBToLuminance(bloom);
+	float kneeStart = min(threshold, ceiling);
+	float excess = max(0.0, luminance - kneeStart);
+	float softRange = max(ceiling - kneeStart, EPSILON_DIVISION);
+	float compressedLuminance = ceiling > 0.0 ? (luminance <= kneeStart ? luminance : kneeStart + excess / (1.0 + excess / softRange)) : 0.0;
+	return bloom * (compressedLuminance / max(luminance, EPSILON_DIVISION));
+}
+#	endif
+
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
@@ -196,7 +212,14 @@ PS_OUTPUT main(PS_INPUT input)
 		isHDR = false;
 
 #		if defined(POSTPROCESS)
-	if (SharedData::postProcessingSettings.DisableVanillaTonemapping) {
+	// Post Processing owns the frame, so the vanilla bloom may have been skipped.
+	const bool postProcessingFallback = SharedData::TonemapOwner == SharedData::TonemapOwnerPostProcessingFallback;
+#		else
+	const bool postProcessingFallback = false;
+#		endif
+
+#		if defined(POSTPROCESS)
+	if (SharedData::postProcessingSettings.DisableVanillaTonemapping && !postProcessingFallback) {
 		if (!isHDR && menuSceneEncoding <= MENU_SCENE_ISHDR_BYPASS_THRESHOLD) {
 			inputColor = Color::LinearToSrgb(inputColor);
 		}
@@ -207,39 +230,45 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #		endif
 
+	if (postProcessingFallback)
+		inputColor = PreExposure::Decode(inputColor);
+
 	if (ENABLE_ACEScg)
 		inputColor = AP1TosRGB(inputColor);
 
 	float3 bloomColor = 0;
-	if (Flags.x > 0.5) {
+	if (!postProcessingFallback) {
+		if (Flags.x > 0.5) {
 #		if defined(CS_UTILITY)
-		bloomColor = SampleVanillaBloomEnhanced(uv);
+			bloomColor = SampleVanillaBloomEnhanced(uv);
 #		else
-		bloomColor = ImageTex.Sample(ImageSampler, uv).xyz;
+			bloomColor = ImageTex.Sample(ImageSampler, uv).xyz;
 #		endif
-	} else {
+		} else {
 #		if defined(CS_UTILITY)
-		bloomColor = SampleVanillaBloomEnhanced(input.TexCoord.xy);
+			bloomColor = SampleVanillaBloomEnhanced(input.TexCoord.xy);
 #		else
-		bloomColor = ImageTex.Sample(ImageSampler, input.TexCoord.xy).xyz;
+			bloomColor = ImageTex.Sample(ImageSampler, input.TexCoord.xy).xyz;
 #		endif
+		}
 	}
 
+	float bloomThreshold = 0.0;
+	float bloomCeiling = VANILLA_BLOOM_CEILING;
+	bool limitBloomPeak = true;
 #		if defined(CS_UTILITY)
 	if (SharedData::bloomSettings.Enabled) {
-		float bloomLuminance = Color::RGBToLuminance(bloomColor);
-		float glowThreshold = min(SharedData::bloomSettings.CompressionThreshold, SharedData::bloomSettings.CompressionCeiling);
-		float glowCeiling = SharedData::bloomSettings.CompressionCeiling;
-		float bloomExcess = max(0.0, bloomLuminance - glowThreshold);
-		float softRange = max(glowCeiling - glowThreshold, EPSILON_DIVISION);
-		float compressedBloomLuminance = glowCeiling > 0.0 ? (bloomLuminance <= glowThreshold ? bloomLuminance : glowThreshold + bloomExcess / (1.0 + bloomExcess / softRange)) : 0.0;
-		float bloomScale = compressedBloomLuminance / max(bloomLuminance, EPSILON_DIVISION);
-		bloomColor *= bloomScale;
+		bloomThreshold = SharedData::bloomSettings.CompressionThreshold;
+		bloomCeiling = SharedData::bloomSettings.CompressionCeiling;
+		limitBloomPeak = false;
 	}
 #		endif
+	bloomColor = CompressBloom(bloomColor, bloomThreshold, bloomCeiling);
 
 	if (ENABLE_ACEScg)
 		bloomColor = AP1TosRGB(bloomColor);
+	if (limitBloomPeak)
+		bloomColor /= max(1.0, max3(bloomColor));
 
 	float2 avgValue = AvgTex.Sample(AvgSampler, input.TexCoord.xy).xy;
 

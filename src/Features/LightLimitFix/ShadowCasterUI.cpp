@@ -8,10 +8,12 @@
 #include "../../Utils/Game.h"
 #include "../../Utils/StringUtils.h"
 #include "../../Utils/UI.h"
+#include "../LightLimitFix.h"
 #include "../Upscaling.h"
 #include "../VR.h"
 #include "I18n/I18n.h"
 #include "ShadowCasterInternal.h"
+#include "ShadowMeshExclusions.h"
 #include <imgui_internal.h>
 
 #define I18N_KEY_PREFIX "feature.light_limit_fix."
@@ -52,10 +54,9 @@ namespace ShadowCasterManager
 
 		struct SlotRow
 		{
-			uint32_t idx;           // shadow slot index; only meaningful when inScene=true
-			bool inScene;           // currently occupies a shadow slot this frame
-			bool converted;         // demoted to non-shadow rendering via ConvertExcessToNormal
-			bool isFocus{ false };  // engine-owned focus shadow slot (read-only row)
+			uint32_t idx;    // shadow slot index; only meaningful when inScene=true
+			bool inScene;    // currently occupies a shadow slot this frame
+			bool converted;  // demoted to non-shadow rendering via ConvertExcessToNormal
 			ShadowSlotInfo info;
 			float importance{ 0.0f };  // contribution-weighted importance (luminance × fade × attenuation²)
 			double score{ 0.0 };       // unified priority (ScoreFormula value)
@@ -106,7 +107,7 @@ namespace ShadowCasterManager
 			for (uintptr_t key : convertedKeys) {
 				if (sceneSlot.count(key))
 					continue;  // simultaneously a shadow caster this frame
-				SlotRow r{ 0, false, true, false, {} };
+				SlotRow r{ 0, false, true, {} };
 				auto it = s_knownLights.find(key);
 				if (it != s_knownLights.end()) {
 					r.info = it->second;
@@ -123,7 +124,7 @@ namespace ShadowCasterManager
 		if (sceneOnly) {
 			rows.reserve(sceneSlot.size() + convertedKeys.size());
 			for (auto& [key, idx] : sceneSlot) {
-				SlotRow r{ idx, true, false, false, s_shadowSlotInfos[idx] };
+				SlotRow r{ idx, true, false, s_shadowSlotInfos[idx] };
 				applyEntryDebug(r);
 				rows.push_back(r);
 			}
@@ -133,7 +134,7 @@ namespace ShadowCasterManager
 			// not currently in scene at all.
 			rows.reserve(sceneSlot.size() + convertedKeys.size() + s_suppressedLights.size());
 			for (auto& [key, idx] : sceneSlot) {
-				SlotRow r{ idx, true, false, false, s_shadowSlotInfos[idx] };
+				SlotRow r{ idx, true, false, s_shadowSlotInfos[idx] };
 				applyEntryDebug(r);
 				rows.push_back(r);
 			}
@@ -143,26 +144,11 @@ namespace ShadowCasterManager
 					continue;
 				auto it = s_knownLights.find(key);
 				if (it != s_knownLights.end()) {
-					SlotRow r{ 0, false, false, false, it->second };
+					SlotRow r{ 0, false, false, it->second };
 					applyEntryDebug(r);
 					rows.push_back(r);
 				}
 			}
-		}
-
-		// Engine-owned focus shadow rows. One per active focus actor at the
-		// matching kSHADOWMAPS slot. Synthetic lightKey encodes the slot index
-		// so each row is unique without colliding with real BSShadowLight
-		// pointers (top-half-set is impossible for user-mode allocations).
-		for (int32_t i = 0; i < s_focusShadowSlots; ++i) {
-			SlotRow r{};
-			r.idx = static_cast<uint32_t>(kFocusShadowBaseSlotIndex + i);
-			r.inScene = true;
-			r.isFocus = true;
-			r.info.valid = true;
-			r.info.lightKey = 0xFEFE'0000ULL | static_cast<uint64_t>(r.idx);
-			r.info.type = 0;  // surfaced as "Focus" in the type column override below
-			rows.push_back(r);
 		}
 
 		if (rows.empty()) {
@@ -190,8 +176,6 @@ namespace ShadowCasterManager
 			static std::unordered_set<uintptr_t> seen;
 			seen.clear();
 			for (const auto& r : rows) {
-				if (r.isFocus)
-					continue;  // engine-owned; not user churn
 				const uint8_t role = r.inScene ? kRoleShadow : (r.converted ? kRoleConverted : kRoleAbsent);
 				seen.insert(r.info.lightKey);
 				auto [it, inserted] = s_rowRole.try_emplace(r.info.lightKey, role);
@@ -510,10 +494,10 @@ namespace ShadowCasterManager
 			return asc ? a.score < b.score : a.score > b.score;
 		};
 		// Res sorts by the rendered tile scale the column displays; rows with no
-		// tile (focus / out-of-scene, shown as "--") sink to the bottom.
+		// tile (out-of-scene, shown as "--") sink to the bottom.
 		sorts[resColIdx] = [](const SlotRow& a, const SlotRow& b, bool asc) {
 			auto res = [](const SlotRow& r) -> float {
-				return (r.isFocus || !r.inScene) ? -1.0f : GetRenderedTileScale(static_cast<int32_t>(r.idx));
+				return !r.inScene ? -1.0f : GetRenderedTileScale(static_cast<int32_t>(r.idx));
 			};
 			const float ra = res(a), rb = res(b);
 			if (ra != rb)
@@ -567,17 +551,6 @@ namespace ShadowCasterManager
 				// Cycle: Auto -> PinShadow (S) -> PinConvert (C) -> Suppress (X) -> Auto
 				// Mutually exclusive (SetPinned* / suppressed.erase enforce that).
 				// Hidden in readOnly mode (overlay with menu closed).
-				// Focus rows skip Mode/Solo entirely -- engine owns the slot.
-				if (row.isFocus && col == modeColIdx) {
-					ImGui::TextDisabled("%s", T(TKEY("mode_eng"), "eng"));
-					if (ImGui::IsItemHovered())
-						ImGui::SetTooltip("%s", T(TKEY("mode_eng_tooltip"), "Engine-controlled focus shadow; not pinnable/suppressible."));
-					return;
-				}
-				if (row.isFocus && col == soloColIdx) {
-					ImGui::TextDisabled("--");
-					return;
-				}
 				if (showButtons && col == modeColIdx) {
 					// Full pointer -- truncating to 32 bits let two different
 					// lights collide onto the same ImGui ID.
@@ -693,25 +666,21 @@ namespace ShadowCasterManager
 							ImGui::SetTooltip("%s", T(TKEY("status_out_tooltip"), "Out of range / not active in the current frame."));
 					}
 				} else if (col == addrColIdx) {
-					if (row.isFocus) {
-						ImGui::TextDisabled(T(TKEY("addr_focus"), "focus[%u]"), row.idx - static_cast<uint32_t>(kFocusShadowBaseSlotIndex));
-					} else {
-						char addrFull[20];
-						snprintf(addrFull, sizeof(addrFull), "0x%016llX", static_cast<unsigned long long>(row.info.lightKey));
-						// Show the resolved world-light name when one exists;
-						// the raw address stays available in the tooltip/copy.
-						ImGui::PushID("address");
-						ImGui::PushID(reinterpret_cast<const void*>(key));
-						ImGui::Selectable(!row.info.name.empty() ? row.info.name.c_str() : addrFull + 10,
-							false, ImGuiSelectableFlags_None);
-						ImGui::PopID();
-						ImGui::PopID();
-						if (ImGui::IsItemClicked())
-							ImGui::SetClipboardText(addrFull);
-						noteHover();
-						if (ImGui::IsItemHovered())
-							ImGui::SetTooltip(T(TKEY("addr_click_to_copy"), "Click to copy: %s"), addrFull);
-					}
+					char addrFull[20];
+					snprintf(addrFull, sizeof(addrFull), "0x%016llX", static_cast<unsigned long long>(row.info.lightKey));
+					// Show the resolved world-light name when one exists;
+					// the raw address stays available in the tooltip/copy.
+					ImGui::PushID("address");
+					ImGui::PushID(reinterpret_cast<const void*>(key));
+					ImGui::Selectable(!row.info.name.empty() ? row.info.name.c_str() : addrFull + 10,
+						false, ImGuiSelectableFlags_None);
+					ImGui::PopID();
+					ImGui::PopID();
+					if (ImGui::IsItemClicked())
+						ImGui::SetClipboardText(addrFull);
+					noteHover();
+					if (ImGui::IsItemHovered())
+						ImGui::SetTooltip(T(TKEY("addr_click_to_copy"), "Click to copy: %s"), addrFull);
 				} else if (showColor && col == addrColIdx + 1) {
 					ImVec4 c = ShadowSlotHueColor(row.idx);
 					auto ri = static_cast<uint8_t>(c.x * 255.0f);
@@ -725,32 +694,15 @@ namespace ShadowCasterManager
 					if (ImGui::IsItemHovered())
 						ImGui::SetTooltip("#%02X%02X%02X", ri, gi, bi);
 				} else if (col == typeColIdx) {
-					if (row.isFocus) {
-						ImGui::TextColored(ImVec4(0.55f, 0.75f, 1.0f, 1.0f), "%s", T(TKEY("type_focus"), "Focus"));
-						if (ImGui::IsItemHovered())
-							ImGui::SetTooltip(
-								T(TKEY("type_focus_tooltip"),
-									"Engine-owned focus shadow slot.\n"
-									"FocusShadowActors[%u] = high-res shadow for a tracked\n"
-									"actor (player + dialog/combat NPCs). SCM reserves\n"
-									"this slot so the engine's focus render isn't trampled\n"
-									"by point/spot lights."),
-								row.idx - static_cast<uint32_t>(kFocusShadowBaseSlotIndex));
-					} else {
-						ImGui::TextUnformatted(kShadowTypeNames[std::min(row.info.type, 2u)]);
-						noteHover();
-					}
+					ImGui::TextUnformatted(kShadowTypeNames[std::min(row.info.type, 2u)]);
+					noteHover();
 				} else if (col == radColIdx) {
-					if (row.isFocus) {
-						ImGui::TextDisabled("--");
-					} else {
-						ImGui::Text("%.0f u", row.info.range);
-						noteHover();
-						if (ImGui::IsItemHovered())
-							ImGui::SetTooltip("%s", Util::Units::FormatDistance(row.info.range).c_str());
-					}
+					ImGui::Text("%.0f u", row.info.range);
+					noteHover();
+					if (ImGui::IsItemHovered())
+						ImGui::SetTooltip("%s", Util::Units::FormatDistance(row.info.range).c_str());
 				} else if (col == resColIdx) {
-					if (row.isFocus || !row.inScene) {
+					if (!row.inScene) {
 						ImGui::TextDisabled("--");
 					} else {
 						const float scale = GetRenderedTileScale(static_cast<int32_t>(row.idx));
@@ -787,7 +739,7 @@ namespace ShadowCasterManager
 													"near the camera or player."));
 				} else if (col == changedColIdx) {
 					auto chIt = s_rowChangedAt.find(key);
-					if (row.isFocus || chIt == s_rowChangedAt.end()) {
+					if (chIt == s_rowChangedAt.end()) {
 						ImGui::TextDisabled("--");
 					} else {
 						double age = ImGui::GetTime() - chIt->second;
@@ -1156,7 +1108,7 @@ namespace ShadowCasterManager
 		DrawImpactCullSliders(settings);
 	}
 
-	void DrawSettings(Settings& settings)
+	void DrawSettings(Settings& settings, float& softShadowScale)
 	{
 		// ---- External conflict banner --------------------------------------
 		if (s_externalConflict) {
@@ -1593,10 +1545,24 @@ namespace ShadowCasterManager
 						"Acts as a safety valve regardless of budget -- the budget controls time spent,\n"
 						"this controls count. The sun directional light always counts as one redraw.\n"
 						"Minimum is %d (lower values cause shadow flicker as redraw rotation outpaces TAA).\n"
-						"Upper bound matches the Shadow Light Count setting (%d)."),
+						"Upper bound matches the Shadow Light Count setting (%d).\n"
+						"With Protect Shadows on the Player and the shadow atlas on, a light still showing a\n"
+						"moving body's last pose redraws past this cap."),
 					Settings::kMinMaxRedrawPerFrame, maxRedraws);
 		}
 
+		if (!settings.Enabled)
+			ImGui::EndDisabled();
+
+		if (s_externalConflict)
+			ImGui::EndDisabled();
+
+		ImGui::SliderFloat(T("feature.light_limit_fix.soft_shadow_scale", "Soft Shadows by Light Size"), &softShadowScale, 0.0f, LightLimitFix::kSoftShadowScaleMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.soft_shadow_scale_tooltip", "Softens an inverse-square point light's shadow the farther it falls from what casts it, by the light's own size; linear lights have no size and stay hard. 0 keeps every shadow edge hard."));
+		}
+
+		const auto disableSchedulerControls = Util::DisableGuard(!settings.Enabled || s_externalConflict);
 		// ---- Shadow redraw scheduling ----------------------------------------
 		if (ImGui::TreeNode(T(TKEY("redraw_scheduling"), "Shadow Redraw Scheduling##RedrawScheduling"))) {
 			ImGui::SliderFloat(T(TKEY("redraw_interval_max_frames"), "Shadow Staleness Ceiling (frames)"),
@@ -1795,6 +1761,11 @@ namespace ShadowCasterManager
 			ImGui::TreePop();
 		}
 
+		if (ImGui::TreeNode(T(TKEY("shadow_meshes.heading"), "Shadow Mesh Exclusions"))) {
+			ShadowMeshExclusions::DrawSettings();
+			ImGui::TreePop();
+		}
+
 		// ---- Advanced (dynamic) -------------------------------------------
 		if (ImGui::TreeNode(T(TKEY("advanced"), "Advanced##ShadowScheduling"))) {
 			ImGui::Checkbox(T(TKEY("allow_immediate_draw_new_lights"), "Allow Immediate Draw for New Lights"), &settings.AllowDrawNewLight);
@@ -1806,10 +1777,12 @@ namespace ShadowCasterManager
 			ImGui::Checkbox(T(TKEY("protect_player_shadows"), "Protect Shadows on the Player"), &settings.ProtectPlayerShadows);
 			if (ImGui::IsItemHovered())
 				ImGui::SetTooltip("%s", T(TKEY("protect_player_shadows_tooltip"),
-											"Ranks the strongest lights that reach the player first, up to half the\n"
-											"shadow light count, and lets them redraw past the redraw budget, so\n"
-											"shadows on the player do not flicker. Costs GPU time when many lights\n"
-											"surround the player."));
+											"Ranks every light that reaches the player first and lets one with no\n"
+											"usable atlas tile (any, with the atlas off) redraw past the redraw budget.\n"
+											"While the player or a character on screen moves, a seated light still\n"
+											"showing their last pose redraws past the budget too, so shadows on\n"
+											"bodies do not flicker. Those redraws need the shadow atlas. Costs GPU\n"
+											"time when many lights surround moving bodies."));
 
 			ImGui::Checkbox(T(TKEY("skip_flame_enclosure"), "Skip a Light's Own Flame Holder"), &settings.SkipFlameEnclosure);
 			if (ImGui::IsItemHovered())
@@ -1843,7 +1816,8 @@ namespace ShadowCasterManager
 				static constexpr uint32_t kAtlasResOptions[] = { 4096u, 8192u, kAtlasMaxResolution };
 				char atlasResPreview[16];
 				snprintf(atlasResPreview, sizeof(atlasResPreview), "%u", settings.AtlasResolution);
-				if (ImGui::BeginCombo(T(TKEY("atlas_resolution"), "Atlas Resolution (Restart Required)"), atlasResPreview)) {
+				if (Util::DrawSettingPreview(T(TKEY("atlas_resolution"), "Atlas Resolution (Restart Required)"), ImGuiDataType_U32, &settings.AtlasResolution,
+						[&](const char* label) { return ImGui::BeginCombo(label, atlasResPreview); })) {
 					for (uint32_t option : kAtlasResOptions) {
 						char label[16];
 						snprintf(label, sizeof(label), "%u", option);
@@ -2100,12 +2074,6 @@ namespace ShadowCasterManager
 		// alongside its own quick-stats line, so the table area has full
 		// testing context (cluster light count, shadow slot usage, etc.) in
 		// one place. See LightLimitFix::DrawSettings.
-
-		if (!settings.Enabled)
-			ImGui::EndDisabled();
-
-		if (s_externalConflict)
-			ImGui::EndDisabled();
 	}
 }
 

@@ -2,16 +2,18 @@
 #include "CSEditor/EditorWindow.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/LightAttach.h"
-#include "Features/LightLimitFix/LightReadSafety.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
+#include "Features/LightLimitFix/ShadowMeshExclusions.h"
+#include "Features/PhysicalSky.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
 #include "Menu/PerformanceRenderer.h"
 #include "Profiler.h"
+#include "Utils/ClusteredLightGeometry.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
@@ -32,49 +34,18 @@
 
 namespace
 {
-	constexpr float kParticleLightsSaturationMin = 1.0f;
-	constexpr float kParticleLightsSaturationMax = 2.0f;
-	constexpr float kParticleBrightnessMin = 0.0f;
-	constexpr float kParticleBrightnessMax = 10.0f;
-	constexpr float kParticleRadiusMin = 0.0f;
-	constexpr float kParticleRadiusMax = 10.0f;
-	constexpr float kBillboardBrightnessMin = 0.0f;
-	constexpr float kBillboardBrightnessMax = 10.0f;
-	constexpr float kBillboardRadiusMin = 0.0f;
-	constexpr float kBillboardRadiusMax = 10.0f;
-	constexpr float kParticleClusterThresholdMin = 8.0f;
-	constexpr float kParticleClusterThresholdMax = 128.0f;
-	constexpr int kMaxParticlesPerEmitterMin = 32;
-	constexpr int kMaxParticlesPerEmitterMax = 2048;
-	constexpr float kMaxParticleDistanceMin = 0.0f;
-	constexpr float kMaxParticleDistanceMax = 20000.0f;
-	constexpr float kJsonPlacedLightIntensityMin = 0.0f;
-	constexpr float kJsonPlacedLightIntensityMax = 8.0f;
+	using namespace ParticleLighting;
+	using Util::kJsonPlacedLightIntensityMax;
+	using Util::kJsonPlacedLightIntensityMin;
 	constexpr int kLightAttachRefreshFramesMin = 1;
 	constexpr int kLightAttachRefreshFramesMax = 600;
-	constexpr float kSoftShadowScaleMax = 2.0f;
 
 	void SanitizeSettings(LightLimitFix::Settings& a_settings)
 	{
-		a_settings.ParticleLightsSaturation =
-			Util::ClampFiniteOrDefault(a_settings.ParticleLightsSaturation, kParticleLightsSaturationMin, kParticleLightsSaturationMax, 1.0f);
-		a_settings.ParticleBrightness =
-			Util::ClampFiniteOrDefault(a_settings.ParticleBrightness, kParticleBrightnessMin, kParticleBrightnessMax, 1.0f);
-		a_settings.ParticleRadius =
-			Util::ClampFiniteOrDefault(a_settings.ParticleRadius, kParticleRadiusMin, kParticleRadiusMax, 1.0f);
-		a_settings.BillboardBrightness =
-			Util::ClampFiniteOrDefault(a_settings.BillboardBrightness, kBillboardBrightnessMin, kBillboardBrightnessMax, 1.0f);
-		a_settings.BillboardRadius =
-			Util::ClampFiniteOrDefault(a_settings.BillboardRadius, kBillboardRadiusMin, kBillboardRadiusMax, 1.0f);
+		ParticleLighting::Sanitize(a_settings);
+		Util::SanitizePlacedLightSettings(a_settings);
 		a_settings.SoftShadowScale =
-			Util::ClampFiniteOrDefault(a_settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax, 0.0f);
-		a_settings.ParticleClusterThreshold =
-			Util::ClampFiniteOrDefault(a_settings.ParticleClusterThreshold, kParticleClusterThresholdMin, kParticleClusterThresholdMax, 32.0f);
-		a_settings.MaxParticlesPerEmitter = std::clamp(a_settings.MaxParticlesPerEmitter, kMaxParticlesPerEmitterMin, kMaxParticlesPerEmitterMax);
-		a_settings.MaxParticleDistance =
-			Util::ClampFiniteOrDefault(a_settings.MaxParticleDistance, kMaxParticleDistanceMin, kMaxParticleDistanceMax, 6000.0f);
-		a_settings.JsonPlacedLightIntensity =
-			Util::ClampFiniteOrDefault(a_settings.JsonPlacedLightIntensity, kJsonPlacedLightIntensityMin, kJsonPlacedLightIntensityMax, 1.0f);
+			Util::ClampFiniteOrDefault(a_settings.SoftShadowScale, 0.0f, LightLimitFix::kSoftShadowScaleMax, 0.0f);
 		a_settings.LightAttachRefreshFrames = std::clamp(a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax);
 	}
 
@@ -136,6 +107,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableParticleContactShadows,
 	SunLitHair,
 	SoftShadowScale,
+	SunShadows,
 	EnableParticleLights,
 	EnableParticleLightsCulling,
 	EnableParticleLightsDetection,
@@ -251,10 +223,15 @@ void LightLimitFix::DrawSettings()
 		ImGui::SetScrollHereY(0.0f);
 	if (Util::BeginPillTabItem(T("feature.light_limit_fix.shadow_limit_fix_header", "Shadow Limit Fix"), nullptr,
 			selectShadows ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
-		ShadowCasterManager::DrawSettings(settings.ShadowSettings);
-		ImGui::SliderFloat(T("feature.light_limit_fix.soft_shadow_scale", "Soft Shadows by Light Size"), &settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ShadowCasterManager::DrawSettings(settings.ShadowSettings, settings.SoftShadowScale);
+		ImGui::SeparatorText(T("feature.light_limit_fix.sun_shadows_header", "Sun Shadows"));
+		ImGui::Checkbox(T("feature.light_limit_fix.texel_sized_sun_shadows", "Texel-Sized Sun Shadows"), &settings.SunShadows.TexelSized);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T("feature.light_limit_fix.soft_shadow_scale_tooltip", "Softens an inverse-square point light's shadow the farther it falls from what casts it, by the light's own size; linear lights have no size and stay hard. 0 keeps every shadow edge hard."));
+			ImGui::Text("%s", T("feature.light_limit_fix.texel_sized_sun_shadows_tooltip", "Sharpens sun shadows by sizing the softening and bias to each shadow map's pixels and offsetting the lookup along the surface."));
+		}
+		ImGui::Checkbox(T("feature.light_limit_fix.smooth_sun_shadow_edges", "Smooth Sun Shadow Edges"), &settings.SunShadows.SmoothEdges);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.smooth_sun_shadow_edges_tooltip", "Blends neighbouring shadow map pixels so sun shadow edges are smooth instead of stepped."));
 		}
 		Util::EndPillTabItem();
 	}
@@ -299,7 +276,7 @@ void LightLimitFix::DrawLightStatistics()
 {
 	if (ImGui::TreeNodeEx(T("feature.light_limit_fix.statistics", "Statistics"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.stat_clustered_light_count", "Clustered Light Count : {}"), std::make_format_args(lightCount)).c_str());
-		auto particleLightCountValue = particleLightCount.load(std::memory_order_relaxed);
+		auto particleLightCountValue = particleLighting.EmitterCount();
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.stat_particle_lights_count", "Particle Lights Count : {}"), std::make_format_args(particleLightCountValue)).c_str());
 		auto bufferedParticleLightCountValue = bufferedParticleLightCount.load(std::memory_order_relaxed);
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.particle_light_count", "Particle Lights : {}"), std::make_format_args(bufferedParticleLightCountValue)).c_str());
@@ -575,6 +552,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	perFrame.ContactShadowMinIntensity = sanitizeFloat(settings.ContactShadowMinIntensity, 0.0f, 1.0f);
 	perFrame.ShadowMapSlots = ShadowCasterManager::GetInstalledSlotCount();
 	perFrame.SunLitHair = settings.SunLitHair ? 1u : 0u;
+	LightLimitFixSunShadows::Apply(settings.SunShadows, perFrame);
 	perFrame.SoftShadowScale = sanitizeFloat(settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax);
 	perFrame.EnableParticleContactShadows = settings.EnableContactShadows && settings.EnableParticleContactShadows;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
@@ -690,14 +668,8 @@ void LightLimitFix::SetupResources()
 		stagingDesc.ByteWidth = sizeof(uint32_t) * MAX_SHADOW_DEMAND_SLOTS;
 		D3D11_BUFFER_DESC maxStagingDesc = stagingDesc;
 		maxStagingDesc.ByteWidth = sizeof(uint32_t) * kShadowDemandMaxElements;
-		for (uint32_t i = 0; i < kShadowDemandRingSize; i++) {
-			shadowDemandStaging[i] = eastl::make_unique<Buffer>(stagingDesc, nullptr,
-				fmt::format("LLF::ShadowDemandStaging{}", i).c_str());
-			shadowDemandMaxStaging[i] = eastl::make_unique<Buffer>(maxStagingDesc, nullptr,
-				fmt::format("LLF::ShadowDemandMaxStaging{}", i).c_str());
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-			shadowDemandRingWriteFrame[i] = 0;
-		}
+		shadowDemandReadback.Create(globals::d3d::device, stagingDesc, "LLF::ShadowDemandStaging%zu", 0);
+		shadowDemandReadback.Create(globals::d3d::device, maxStagingDesc, "LLF::ShadowDemandMaxStaging%zu", 1);
 		shadowDemandEMA.fill(0.0f);
 		shadowDemandEMAInitialized = false;
 		shadowDemandMaxLatest.fill(0);
@@ -733,37 +705,22 @@ void LightLimitFix::SetupResources()
 void LightLimitFix::Reset()
 {
 	seamlessHeldLights.clear();
-	effectLightValidationCache.clear();
+	ClusteredLighting::ResetGeometryValidation();
 	bufferedParticleLightCount.store(0, std::memory_order_relaxed);
 
-	std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-
-	for (auto& particleLight : currentParticleLights) {
-		if (!particleLight.node)
-			continue;
-
-		if (!particleLight.billboard) {
-			if (const auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node)) {
-				if (auto particleData = particleSystem->GetParticlesRuntimeData().particleData.get())
-					particleData->DecRefCount();
-			}
-		}
-		particleLight.node->DecRefCount();
-	}
-	currentParticleLights.clear();
-	std::swap(currentParticleLights, queuedParticleLights);
-	particleLightCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
-	// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
-	particleLightsReferences.clear();
-	jsonPlacedLightCache.clear();
+	particleLighting.Configure(settings);
+	particleLighting.AdvanceFrame();
+	placedIntensity.Clear();
 }
 
 void LightLimitFix::OnSceneTransitionReset(bool opening)
 {
 	// LoadingMenu open: drop the shadow-caster session caches before the engine tears down the old
-	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
+	// cell. Dispatched on the render thread (State::DispatchSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
 	if (opening) {
+		particleLighting.ClearEmitters();
+		particleLighting.ClearBaselineLuminance();
 		ShadowCasterManager::ResetSession();
 		LightAttach::ResetTracking();
 		// Slots are reassigned to different lights across a cell transition;
@@ -772,8 +729,7 @@ void LightLimitFix::OnSceneTransitionReset(bool opening)
 		shadowDemandEMAInitialized = false;
 		shadowDemandMaxLatest.fill(0);
 		shadowDemandClusterSaturated = false;
-		for (uint32_t i = 0; i < kShadowDemandRingSize; i++)
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
+		shadowDemandReadback.Reset();
 	}
 }
 
@@ -781,6 +737,7 @@ void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	SanitizeSettings(settings);
+	particleLighting.Configure(settings);
 	// iShadowMapResolution:Display is owned by Skyrim's INI, not our JSON.
 	ShadowCasterManager::LoadINISettings();
 
@@ -808,12 +765,13 @@ void LightLimitFix::RestoreDefaultSettings()
 {
 	settings = {};
 	SanitizeSettings(settings);
+	particleLighting.Configure(settings);
 }
 
 json LightLimitFix::GetDiagnostics()
 {
 	json diagnostics{
-		{ "particleLightCount", particleLightCount.load(std::memory_order_relaxed) },
+		{ "particleLightCount", particleLighting.EmitterCount() },
 		{ "lightCount", clusteredLightCount.load(std::memory_order_relaxed) },
 		{ "maxLights", MAX_LIGHTS },
 	};
@@ -847,21 +805,6 @@ bool LightLimitFix::SetRuntimeFlag(std::string_view name, bool value)
 	return false;
 }
 
-RE::NiNode* GetParentRoomNode(RE::NiAVObject* object)
-{
-	if (object == nullptr)
-		return nullptr;
-
-	static const auto* roomRtti = REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_BSMultiBoundRoom }.get();
-	static const auto* portalRtti = REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_BSPortalSharedNode }.get();
-
-	const auto* rtti = object->GetRTTI();
-	if (rtti == roomRtti || rtti == portalRtti)
-		return static_cast<RE::NiNode*>(object);
-
-	return GetParentRoomNode(object->parent);
-}
-
 void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pass)
 {
 	auto shaderCache = globals::shaderCache;
@@ -875,7 +818,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 		return;
 
 	if (!roomNodes.empty()) {
-		if (RE::NiNode* roomNode = GetParentRoomNode(a_pass->geometry)) {
+		if (RE::NiNode* roomNode = ClusteredLighting::GetParentRoomNode(a_pass->geometry)) {
 			if (auto it = roomNodes.find(roomNode); it != roomNodes.cend())
 				strictLightDataTemp.RoomIndex = it->second;
 		}
@@ -888,12 +831,9 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	if (!accumulator)
 		return;
 
-	bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
-	// The first-person pass rebases b12's posAdjust, so its draws can't index
-	// the world-camera cluster grid. BSShaderAccumulator::firstPerson is never
-	// written on SE, so detect the camera rebase directly; VR keeps the grid.
-	const bool firstPerson = inWorld && !globals::game::isVR &&
-	                         (Util::GetEyePosition(0) - eyePositionCached[0]).SqrLength() > 1.0f;
+	const bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	// The flat viewmodel rebases b12's posAdjust and cannot use the world-camera cluster grid.
+	const bool firstPerson = inWorld && !globals::game::isVR && Util::IsFirstPersonPass();
 	strictLightDataTemp.FirstPerson = firstPerson ? 1u : 0u;
 	if (firstPerson) {
 		// Shadow-space projections need the true world eye; b12's posAdjust is
@@ -937,7 +877,7 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		return false;
 	const bool     portalPass = scene == portalScene;
 	// The shape's tag as SeamlessPortal_ShapeTag gave it: bit 0 a merged room's, bits 2-3 which.
-	const uint32_t tag = (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::SeamlessTag)) >> State::kSeamlessTagShift;
+	const uint32_t tag = (globals::state->permutationData.ExtraFeatureDescriptor & static_cast<uint32_t>(State::ExtraFeatureDescriptors::SeamlessTag)) >> State::kSeamlessTagShift;
 	const bool     mergedShape = !portalPass && scene == globals::game::smState->shadowSceneNode[0] &&
 	                         (tag & 1) != 0;
 	if (!portalPass && !mergedShape)
@@ -1127,7 +1067,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	const uint32_t requestedStrictLights = (inWorld && !firstPerson) ? 0u : availableSceneLights;
 	const uint32_t strictLightCount = std::min(requestedStrictLights, kStrictLightCapacity);
 	const uint32_t strictShadowLightCount = std::min(static_cast<uint32_t>(a_pass->numShadowLights), availableSceneLights);
-	RefreshJsonPlacedLightCacheFrame();
+	placedIntensity.Refresh();
 
 	ClearStrictLightData(strictLightDataTemp, false);
 
@@ -1155,7 +1095,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 			SetPointLightTypeFlags(light, bsLight);
 			light.fade *= bsLight->lodDimmer;
 			const bool isPortalStrict = !IsGlobalLight(bsLight);
-			ApplyJsonPlacedLightIntensityScale(light, bsLight, niLight, isPortalStrict, isInterior);
+			placedIntensity.Apply(light, settings, bsLight, niLight, isPortalStrict, isInterior);
 
 			if (inWorld)
 				Feature::ApplyPointLightColorOverrides(light.color);
@@ -1251,53 +1191,6 @@ void LightLimitFix::SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPo
 	}
 }
 
-void LightLimitFix::RefreshJsonPlacedLightCacheFrame()
-{
-	if (jsonPlacedLightCacheFrameChecker.IsNewFrame())
-		jsonPlacedLightCache.clear();
-}
-
-bool LightLimitFix::IsJsonPlacedLight(RE::BSLight* a_bsLight, RE::NiLight* a_niLight)
-{
-	if (!a_bsLight || !a_niLight || !a_bsLight->pointLight)
-		return false;
-	if (const auto it = jsonPlacedLightCache.find(a_niLight); it != jsonPlacedLightCache.end())
-		return it->second;
-
-	bool isJsonPlacedLight = false;
-	if (const auto ownerRef = a_niLight->GetUserData()) {
-		if (const auto ownerBase = ownerRef->GetObjectReference(); ownerBase && ownerBase->GetFormType() != RE::FormType::Light) {
-			const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_niLight);
-			if (runtimeData && runtimeData->lighFormId != 0) {
-				const auto lighForm = RE::TESForm::LookupByID(runtimeData->lighFormId);
-				isJsonPlacedLight = lighForm && lighForm->GetFormType() == RE::FormType::Light;
-			}
-		}
-	}
-
-	jsonPlacedLightCache.insert_or_assign(a_niLight, isJsonPlacedLight);
-	return isJsonPlacedLight;
-}
-
-void LightLimitFix::ApplyJsonPlacedLightIntensityScale(
-	LightData& a_light,
-	RE::BSLight* a_bsLight,
-	RE::NiLight* a_niLight,
-	bool a_isPortalStrict,
-	bool a_isInterior)
-{
-	if (std::abs(settings.JsonPlacedLightIntensity - 1.0f) <= 1e-4f)
-		return;
-	if (settings.JsonPlacedLightsInteriorsOnly && !a_isInterior)
-		return;
-	if (settings.JsonPlacedLightsPortalStrictOnly && !a_isPortalStrict)
-		return;
-	if (!IsJsonPlacedLight(a_bsLight, a_niLight))
-		return;
-
-	a_light.fade *= settings.JsonPlacedLightIntensity;
-}
-
 void LightLimitFix::Prepass()
 {
 	CS_GPU_PASS("LightLimitFix::Prepass");
@@ -1326,11 +1219,8 @@ void LightLimitFix::Prepass()
 	if (lightCount != previousLightCount)
 		globals::state->UpdateFeatureData(globals::state->inWorld);
 
-	ID3D11ShaderResourceView* views[3]{};
-	views[0] = lights->srv.get();
-	views[1] = lightIndexList->srv.get();
-	views[2] = lightGrid->srv.get();
-	context->PSSetShaderResources(35, ARRAYSIZE(views), views);
+	auto views = GetClusterViews();
+	context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 }
 
 bool LightLimitFix::IsValidLight(RE::BSLight* a_light)
@@ -1345,8 +1235,15 @@ bool LightLimitFix::IsGlobalLight(RE::BSLight* a_light)
 
 void LightLimitFix::PostPostLoad()
 {
-	particleLights.GetConfigs();
-	Hooks::Install();
+	particleLighting.Configure(settings);
+	particleLighting.Install(&loaded);
+	ClusteredLighting::InstallGeometryHooks({ [] { return globals::features::lightLimitFix.loaded; },
+		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_Before(pass); },
+		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(pass); },
+		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_After(pass); },
+		true });
+	stl::write_thunk_call<Hooks::AIProcess_CalculateLightValue_GetLuminance>(
+		REL::RelocationID(38900, 39946).address() + REL::Relocate(0x1C9, 0x1D3));
 	LightAttach::Install();
 	ShadowCasterManager::Init(settings.ShadowSettings);
 	ShadowCasterManager::Install(settings.ShadowSettings);
@@ -1367,23 +1264,7 @@ RE::NiPointLight* LightLimitFix::CreatePointLight::thunk(RE::TESObjectLIGH* ligh
 
 void LightLimitFix::SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIGH* ligh)
 {
-	const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
-	runtimeData->flags.set(LightFlags::Initialised);
-	if (ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kInverseSquare)))
-		runtimeData->flags.set(LightFlags::InverseSquare);
-	if (ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear)))
-		runtimeData->flags.set(LightFlags::Linear);
-	if (ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kSpotlight, RE::TES_LIGHT_FLAGS::kSpotShadow)) {
-		runtimeData->flags.set(LightFlags::Spot);
-		runtimeData->flags.reset(LightFlags::OmniDirectional);
-	} else {
-		runtimeData->flags.reset(LightFlags::Spot);
-		runtimeData->flags.set(LightFlags::OmniDirectional);
-	}
-	runtimeData->cutoffOverride = std::clamp(ligh->data.fallofExponent, 0.01f, 1.f);
-	runtimeData->lighFormId = ligh->formID;
-	const float size = ligh->data.fov >= 50.0f ? std::numbers::sqrt2_v<float> : ligh->data.fov;
-	runtimeData->size = std::clamp(size, 0.01f, 50.0f);
+	LLFCommon::InitializeRuntimeLightData(niLight, ligh);
 }
 
 LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::NiLight* niLight) const
@@ -1392,7 +1273,7 @@ LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::N
 
 	if (runtimeData->flags.none(LightFlags::Initialised)) {
 		const auto userData = niLight->GetUserData();
-		logger::debug("[LLF] FormID: 0x{:08X} | Light*: {:p} | Name: {} - light uninitialised", userData ? userData->formID : 0, static_cast<void*>(niLight), niLight->name);
+		logger::debug("[LLF] FormID: 0x{:08X} | Light*: {:p} | Name: {} - light uninitialised", userData ? userData->formID : 0, static_cast<void*>(niLight), niLight->name.c_str());
 		runtimeData->flags.set(LightFlags::Initialised);
 	}
 
@@ -1456,21 +1337,23 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 
 void LightLimitFix::DataLoaded()
 {
-	if (auto gameSettings = globals::game::gameSettingCollection) {
-		if (auto iMagicLightMaxCount = gameSettings->GetSetting("iMagicLightMaxCount")) {
-			iMagicLightMaxCount->data.i = MAXINT32;
-			logger::info("[LLF] Unlocked magic light limit");
-		}
-	}
+	ShadowMeshExclusions::Reload();
+	ClusteredLighting::UnlockMagicLightLimit();
 }
 
 bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 {
-	return ShadowCasterManager::RejectCyclicPassChain(a_pass);
+	return ShadowCasterManager::RejectCyclicPassChain(a_pass) || (globals::shaderCache->IsEnabled() && ShadowMeshExclusions::ShouldSkip(a_pass));
 }
 
 void LightLimitFix::RegisterUxActions()
 {
+	FEATURE_COMMAND("reloadShadowMeshExclusions",
+		"Reload every JSON file in LightLimitFix/ShadowMeshExclusions and refresh point-light shadows. Params: none.",
+		[](Feature*, const json&) { ShadowMeshExclusions::Reload(); });
+	FEATURE_QUERY("shadowMeshExclusions",
+		"Lists point-light shadow mesh exclusions by JSON filename, invalid files, unresolved NIFs, and cumulative skipped shadow draws. Params: none.",
+		[](const Feature*, const json&) { return ShadowMeshExclusions::Inspect(); });
 	FEATURE_COMMAND("forcePassGuardTrips",
 		"Forces the next N SCM shadow-render pass-chain guard checks to report a cycle, so the skip path can be exercised without a real ring. Watch inspect kind=llfshadows budget.passGuardCycleSkipsTotal. Params: count (int, default 1, max 1000).",
 		[](Feature*, const json& args) { ShadowCasterManager::ForcePassGuardTrips(args.value("count", 1u)); });
@@ -1512,8 +1395,7 @@ void LightLimitFix::UpdateLights()
 	if (!context || !lights || !lights->resource) {
 		// Drop last frame's particle lights so AddParticleLightLuminance (gameplay
 		// thread) can't keep feeding stale lights into NPC detection on this early-out.
-		std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
-		cachedParticleLights.clear();
+		particleLighting.ClearBaselineLuminance();
 		return;
 	}
 
@@ -1525,8 +1407,7 @@ void LightLimitFix::UpdateLights()
 		// cachedParticleLights on the gameplay thread, so a bare early-return here
 		// would leave stale lights contributing to NPC light-level detection.
 		{
-			std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
-			cachedParticleLights.clear();
+			particleLighting.ClearBaselineLuminance();
 		}
 		UpdateStructure();
 	};
@@ -1552,7 +1433,7 @@ void LightLimitFix::UpdateLights()
 	lightsData.clear();
 	lightsData.reserve(MAX_LIGHTS);
 	const bool isInterior = Util::IsInterior();
-	RefreshJsonPlacedLightCacheFrame();
+	placedIntensity.Refresh();
 
 	{
 		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::SceneLightsCPU");
@@ -1592,6 +1473,8 @@ void LightLimitFix::UpdateLights()
 						Feature::ApplyPointLightColorOverrides(light.color);
 
 						SetPointLightTypeFlags(light, bsLight);
+						if (!bsLight->affectWater)
+							light.lightFlags.set(LightFlags::NoWater);
 						light.fade *= bsLight->lodDimmer;
 						const bool isPortalStrict = !IsGlobalLight(bsLight);
 
@@ -1606,7 +1489,7 @@ void LightLimitFix::UpdateLights()
 							}
 							light.lightFlags.set(LightFlags::PortalStrict);
 						}
-						ApplyJsonPlacedLightIntensityScale(light, bsLight, niLight, isPortalStrict, isInterior);
+						placedIntensity.Apply(light, settings, bsLight, niLight, isPortalStrict, isInterior);
 
 						SetLightPosition(light, niLight->world.translate);
 
@@ -1628,6 +1511,8 @@ void LightLimitFix::UpdateLights()
 					Feature::ApplyPointLightColorOverrides(light.color);
 
 					SetPointLightTypeFlags(light, shadowLight);
+					if (!shadowLight->affectWater)
+						light.lightFlags.set(LightFlags::NoWater);
 					light.fade *= shadowLight->lodDimmer;
 
 					if (!IsGlobalLight(shadowLight)) {
@@ -1641,7 +1526,7 @@ void LightLimitFix::UpdateLights()
 						}
 						light.lightFlags.set(LightFlags::PortalStrict);
 					}
-					ApplyJsonPlacedLightIntensityScale(light, shadowLight, niLight, !IsGlobalLight(shadowLight), isInterior);
+					placedIntensity.Apply(light, settings, shadowLight, niLight, !IsGlobalLight(shadowLight), isInterior);
 
 					if (castsShadow) {
 						// Use the caller-provided stable slot index from s_lights
@@ -1722,8 +1607,39 @@ void LightLimitFix::UpdateLights()
 	{
 		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::ParticleLightsCPU");
 		const auto particleBufferStart = lightsData.size();
-		ProcessQueuedParticleLights(lightsData);
+		particleLighting.Collect(lightsData, eyePositionCached, eyeCount);
 		bufferedParticleLightCount.store(static_cast<uint32_t>(lightsData.size() - particleBufferStart), std::memory_order_relaxed);
+	}
+
+	const auto& flash = globals::features::physicalSky.cbData;
+	if (flash.enabled && flash.lightningControl.w > 0.f && flash.lightningColorIntensity.w > 0.f) {
+		for (uint32_t i = 0; i < 2 && lightsData.size() < MAX_LIGHTS; ++i) {
+			const auto source = i == 0 ? flash.lightningPositionRadius : flash.lightningChannelEmitter;
+			if (source.w <= 0.f)
+				continue;
+			LightData light{};
+			const float luminance = (i == 0 ? flash.lightningPhotometry.x : flash.lightningPhotometry.y) * flash.lightningColorIntensity.w;
+			if (luminance <= 0.f)
+				continue;
+			light.color = float3(flash.lightningColorIntensity.x, flash.lightningColorIntensity.y, flash.lightningColorIntensity.z) *
+			              luminance;
+			const bool linearLightingActive = globals::features::linearLighting.IsLinearLightingActive();
+			if (linearLightingActive) {
+				light.color = globals::features::linearLighting.ToLinearSrgb(light.color);
+			} else {
+				constexpr float kInverseGameGamma = 1.0f / 1.6f;  // Color::GameGamma
+				light.color = float3{ std::pow(light.color.x, kInverseGameGamma), std::pow(light.color.y, kInverseGameGamma), std::pow(light.color.z, kInverseGameGamma) };
+			}
+			light.sizeBias = source.w * source.w;  // equivalent emitter radius squared, game units
+			// Cull only below 0.1 lux; attenuation itself stays photometric.
+			light.radius = source.w * std::sqrt(std::max(std::numbers::pi_v<float> * luminance / 0.1f - 1.f, 1.f));
+			light.invRadius = 1.f / light.radius;
+			light.lightFlags.set(LightFlags::PortalStrict, LightFlags::Lightning);
+			if (linearLightingActive)
+				light.lightFlags.set(LightFlags::Linear);
+			SetLightPosition(light, { source.x, source.y, source.z });
+			lightsData.push_back(light);
+		}
 	}
 
 	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);
@@ -1848,8 +1764,7 @@ void LightLimitFix::UpdateShadowDemand()
 		shadowDemandClusterSaturated = false;
 		// A Pending slot's GPU readback may still land after shaders recover;
 		// drop it too, or its pre-failure sample would drain straight back in.
-		for (uint32_t i = 0; i < kShadowDemandRingSize; i++)
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
+		shadowDemandReadback.Reset();
 		return;
 	}
 
@@ -1955,17 +1870,12 @@ void LightLimitFix::UpdateShadowDemand()
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), null_uavs2, nullptr);
 	}
 
-	// Copy only if the ring slot isn't still awaiting an earlier Map --
-	// overwriting a Pending slot's buffer while a Map is outstanding corrupts
-	// the read. If Pending, skip; the cursor doesn't advance until it's free.
-	uint32_t ring = shadowDemandRingCursor;
-	if (shadowDemandRingState[ring] == ShadowDemandRingState::Idle) {
-		context->CopyResource(shadowDemandStaging[ring]->resource.get(), shadowDemand->resource.get());
-		context->CopyResource(shadowDemandMaxStaging[ring]->resource.get(), shadowDemandMax->resource.get());
-		shadowDemandRingState[ring] = ShadowDemandRingState::Pending;
-		shadowDemandRingWriteFrame[ring] = shadowDemandFrameCounter;
-		shadowDemandRingTapCount[ring] = dispatchedTapCount;
-		shadowDemandRingCursor = (ring + 1) % kShadowDemandRingSize;
+	// Copy only into a free slot: overwriting a pending slot corrupts its read. If none is free, skip.
+	if (auto* ring = shadowDemandReadback.Acquire()) {
+		context->CopyResource(ring->resources[0].get(), shadowDemand->resource.get());
+		context->CopyResource(ring->resources[1].get(), shadowDemandMax->resource.get());
+		ring->meta = dispatchedTapCount;
+		shadowDemandReadback.Submit(*ring, shadowDemandFrameCounter);
 	}
 
 	// One non-blocking Map per eligible ring per frame; retry next frame on
@@ -1973,37 +1883,12 @@ void LightLimitFix::UpdateShadowDemand()
 	// (5|6==7 is corruption); the serial advances once regardless of drain count.
 	std::array<uint32_t, kShadowDemandMaxElements> maxCombined{};
 	bool drainedThisFrame = false;
-	for (uint32_t i = 0; i < kShadowDemandRingSize; i++) {
-		if (shadowDemandRingState[i] != ShadowDemandRingState::Pending)
-			continue;
-		if (shadowDemandFrameCounter - shadowDemandRingWriteFrame[i] < kShadowDemandRingSize)
-			continue;
-
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		HRESULT hr = context->Map(shadowDemandStaging[i]->resource.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-		if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
-			continue;
-		if (FAILED(hr)) {
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-			continue;
-		}
-
-		D3D11_MAPPED_SUBRESOURCE mappedMax{};
-		HRESULT hrMax = context->Map(shadowDemandMaxStaging[i]->resource.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mappedMax);
-		if (FAILED(hrMax)) {
-			// The pair must stay in lockstep -- a max sample from a different
-			// dispatch than its saturation flag is what this same-buffer placement prevents.
-			context->Unmap(shadowDemandStaging[i]->resource.get(), 0);
-			if (hrMax != DXGI_ERROR_WAS_STILL_DRAWING)
-				shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-			continue;
-		}
-
+	const auto drain = [&](const auto& ring, std::span<const D3D11_MAPPED_SUBRESOURCE, 2> mapped) {
 		// VR eyes and taps sum into one raw slot; divide by both here using THIS
 		// ring slot's dispatched TapCount so a mid-flight override can't desync it.
 		const float demandSumDivisor = static_cast<float>(Util::EyeCount()) *
-		                               static_cast<float>(std::max<uint32_t>(shadowDemandRingTapCount[i], 1u)) * 1024.0f;
-		const uint32_t* raw = static_cast<const uint32_t*>(mapped.pData);
+		                               static_cast<float>(std::max<uint32_t>(ring.meta, 1u)) * 1024.0f;
+		const uint32_t* raw = static_cast<const uint32_t*>(mapped[0].pData);
 		for (uint32_t slot = 0; slot < MAX_SHADOW_DEMAND_SLOTS; slot++) {
 			float sample = static_cast<float>(raw[slot]) / demandSumDivisor;  // matches kDemandScale in ShadowDemandCS.hlsl
 			float& ema = shadowDemandEMA[slot];
@@ -2012,11 +1897,11 @@ void LightLimitFix::UpdateShadowDemand()
 			else
 				ema = std::lerp(ema, sample, 0.1f);  // slow decay
 		}
-		const uint32_t* rawMax = static_cast<const uint32_t*>(mappedMax.pData);
+		const uint32_t* rawMax = static_cast<const uint32_t*>(mapped[1].pData);
 		for (uint32_t e = 0; e < kShadowDemandMaxElements; e++)
 			maxCombined[e] = std::max(maxCombined[e], rawMax[e]);
 
-		const auto lag = static_cast<uint32_t>(shadowDemandFrameCounter - shadowDemandRingWriteFrame[i]);
+		const auto lag = static_cast<uint32_t>(shadowDemandFrameCounter - ring.frame);
 		shadowDemandDrainLagMin = std::min(shadowDemandDrainLagMin, lag);
 		shadowDemandDrainLagMax = std::max(shadowDemandDrainLagMax, lag);
 		shadowDemandDrainLagSum += lag;
@@ -2024,10 +1909,8 @@ void LightLimitFix::UpdateShadowDemand()
 
 		shadowDemandEMAInitialized = true;
 		drainedThisFrame = true;
-		context->Unmap(shadowDemandMaxStaging[i]->resource.get(), 0);
-		context->Unmap(shadowDemandStaging[i]->resource.get(), 0);
-		shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-	}
+	};
+	shadowDemandReadback.Poll(context, drain, { .minimumAge = kShadowDemandRingSize, .currentFrame = shadowDemandFrameCounter });
 
 	if (drainedThisFrame) {
 		std::copy_n(maxCombined.begin(), MAX_SHADOW_DEMAND_SLOTS, shadowDemandMaxLatest.begin());
@@ -2073,170 +1956,24 @@ void LightLimitFix::UpdateShadowDemand()
 	}
 }
 
-namespace
+float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
+	RE::ShadowSceneNode* shadowSceneNode,
+	RE::NiPoint3& targetPosition,
+	int& numHits,
+	float& sunLightLevel,
+	float& lightLevel,
+	RE::NiLight& refLight,
+	int32_t shadowBitMask)
 {
-	// Every unguarded engine read on these types, VR layout: NiLight fade +0x15C,
-	// diffuse +0x144, direction through +0x173; BSLight through its NiPointer slot.
-	constexpr std::size_t kNiLightEngineReadSize = 0x174;
-	constexpr std::size_t kBSLightEngineReadSize = 0x50;
-
-	template <std::size_t Size>
-	bool IsSafeLightRange(const void* a_ptr)
-	{
-		ZoneScopedN("LLF::EffectLightProbe");
-		return ShadowCasterManager::IsPlausibleShadowLightPtr(reinterpret_cast<std::uintptr_t>(a_ptr)) &&
-		       LightReadSafety::IsReadable<Size>(a_ptr);
-	}
-
-	// Render-thread state is revalidated for each pointer and frame.
-	bool IsSafeDirectionalNiLight(const RE::NiLight* a_light)
-	{
-		static const RE::NiLight* validated = nullptr;
-		static uint32_t validatedFrame = ~0u;
-		const uint32_t frame = globals::state ? globals::state->frameCount : 0;
-		if (a_light == validated && frame == validatedFrame)
-			return true;
-		if (!IsSafeLightRange<kNiLightEngineReadSize>(a_light))
-			return false;
-		validated = a_light;
-		validatedFrame = frame;
-		return true;
-	}
-
-	// Pointer plausibility cannot distinguish a live BSLight from stale mapped memory.
-	// Keep the SEH read free of C++ unwinding objects for MSVC's __try restriction.
-	RE::NiLight* SafeReadNiLight(RE::BSLight* a_light)
-	{
-#if defined(_MSC_VER)
-		__try {
-			return a_light->light.get();
-		} __except (1) {
-			return nullptr;
-		}
-#else
-		return a_light->light.get();
-#endif
-	}
+	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
+	globals::features::lightLimitFix.particleLighting.AddBaselineLuminance(targetPosition, numHits, ret);
+	return ret;
 }
 
-void LightLimitFix::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
+std::array<ID3D11ShaderResourceView*, 3> LightLimitFix::GetClusterViews() const
 {
-	// Engine derefs sceneLights[0]->light with no null check -> CTD on a null/
-	// stale directional slot (#92). Skip the engine call when it isn't safe;
-	// clamping numLights (sibling guard) can't help -- slot 0 is always read.
-	bool directionalSlotSafe = true;
-	if (Pass) {
-		using ShadowCasterManager::IsPlausibleShadowLightPtr;
-		RE::BSLight* dirLight = (Pass->numLights > 0 && Pass->sceneLights) ? Pass->sceneLights[0] : nullptr;
-		// A stale-but-canonical dirLight passes the pointer-value check yet still AVs on
-		// dirLight->light, so capture the NiLight under SEH and reuse it below (no second deref).
-		RE::NiLight* niLight = IsPlausibleShadowLightPtr(reinterpret_cast<std::uintptr_t>(dirLight)) ? SafeReadNiLight(dirLight) : nullptr;
-		if (Pass->numLights == 0 || !IsSafeDirectionalNiLight(niLight)) {
-			directionalSlotSafe = false;
-			// One stale light is hit by many passes per frame; dedupe on the NiLight value
-			// so a single bad light logs once, not once per draw. Bounded total either way.
-			// A separate first-log flag avoids suppressing an initial value that happens to
-			// equal any chosen sentinel (garbage slots can be small integers like 0x1).
-			static bool everLogged = false;
-			static std::uintptr_t lastLoggedNiLight = 0;
-			static int distinctLogged = 0;
-			const auto niLightVal = reinterpret_cast<std::uintptr_t>(niLight);
-			if ((!everLogged || niLightVal != lastLoggedNiLight) && distinctLogged++ < 20) {
-				everLogged = true;
-				lastLoggedNiLight = niLightVal;
-				logger::warn(
-					"[LLF] BSLightingShader_SetupGeometry: directional sceneLights[0] unsafe "
-					"(numLights={} BSLight=0x{:x} NiLight=0x{:x}); skipping engine SetupGeometry "
-					"to avoid GeometrySetupConstantDirectionalLight null-deref (#92)",
-					Pass->numLights,
-					reinterpret_cast<std::uintptr_t>(dirLight),
-					niLightVal);
-			}
-		}
-	}
+	if (!loaded || !lights || !lightIndexList || !lightGrid)
+		return {};
 
-	// Run before/after even on skip so the strict-light CB is reset, not stale.
-	auto& singleton = globals::features::lightLimitFix;
-	singleton.BSLightingShader_SetupGeometry_Before(Pass);
-	if (directionalSlotSafe)
-		func(This, Pass, RenderFlags);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
-}
-
-void LightLimitFix::Hooks::BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	using EffectFlags = SIE::ShaderCache::EffectShaderFlags;
-	constexpr auto sceneLightMask = static_cast<uint32_t>(EffectFlags::Lighting) | static_cast<uint32_t>(EffectFlags::Membrane);
-	const auto* state = globals::state;
-	const bool usesSceneLights = !state || state->currentShader != This ||
-	                             (state->currentVertexDescriptor & sceneLightMask) == static_cast<uint32_t>(EffectFlags::Lighting);
-
-	// Validate each raw scene-light pair on first use per frame; cache hits still SEH-read the
-	// BSLight field so unmapped or changed entries fall back to the full guard.
-	if (usesSceneLights && Pass && Pass->sceneLights && Pass->numLights > 0) {
-		std::uint8_t validCount = 0;
-		auto& validationCache = globals::features::lightLimitFix.effectLightValidationCache;
-		for (std::uint8_t i = 0; i < Pass->numLights; ++i) {
-			RE::BSLight* bsLight = Pass->sceneLights[i];
-			if (const auto cached = validationCache.find(bsLight); cached != validationCache.end()) {
-				const auto currentNiLight = SafeReadNiLight(bsLight);
-				if (currentNiLight == cached->second) {
-					++validCount;
-					continue;
-				}
-				validationCache.erase(cached);
-			}
-
-			if (!IsSafeLightRange<kBSLightEngineReadSize>(bsLight)) {
-				static int loggedBsLight = 0;
-				if (loggedBsLight++ < 10) {
-					logger::warn(
-						"[LLF] BSEffectShader_SetupGeometry: bad BSLight* at "
-						"sceneLights[{}]=0x{:x} numLights={}; clamping to {}",
-						i, reinterpret_cast<std::uintptr_t>(bsLight), Pass->numLights, validCount);
-				}
-				break;
-			}
-			RE::NiLight* niLight = SafeReadNiLight(bsLight);
-			if (!IsSafeLightRange<kNiLightEngineReadSize>(niLight)) {
-				// Catches both NULL (engine cleared the NiPointer) and
-				// garbage (BSLight memory recycled). NULL is the more common
-				// observed failure -- the engine's loop has no null check
-				// before reading [+0x134].
-				static int loggedNiLight = 0;
-				if (loggedNiLight++ < 10) {
-					logger::warn(
-						"[LLF] BSEffectShader_SetupGeometry: bad NiLight at "
-						"sceneLights[{}] (BSLight=0x{:x} NiLight=0x{:x}); clamping to {}",
-						i,
-						reinterpret_cast<std::uintptr_t>(bsLight),
-						reinterpret_cast<std::uintptr_t>(niLight),
-						validCount);
-				}
-				break;
-			}
-
-			validationCache.insert_or_assign(bsLight, niLight);
-			++validCount;
-		}
-		if (validCount < Pass->numLights)
-			Pass->numLights = validCount;
-	}
-
-	func(This, Pass, RenderFlags);
-	auto& singleton = globals::features::lightLimitFix;
-	singleton.BSLightingShader_SetupGeometry_Before(Pass);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
-}
-
-void LightLimitFix::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	func(This, Pass, RenderFlags);
-	// CloudShadows leaves cubemap depth in t17 without restoring it; rebind the 16-bit
-	// scene depth the contact-shadow raymarch expects.
-	auto* srv = Util::GetCurrentSceneDepthSRV(true);
-	globals::d3d::context->PSSetShaderResources(17, 1, &srv);
-	auto& singleton = globals::features::lightLimitFix;
-	singleton.BSLightingShader_SetupGeometry_Before(Pass);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
+	return { lights->srv.get(), lightIndexList->srv.get(), lightGrid->srv.get() };
 }

@@ -30,50 +30,21 @@
 
 namespace
 {
-	// Flat (SE/AE) layout of a BSGraphics::State::cameraDataCacheA entry; the universal CommonLib build compiles these fields out.
-	struct CameraStateEntry
-	{
-		RE::NiCamera* referenceCamera;
-		std::uint64_t pad08;
-		RE::BSGraphics::ViewData viewData;
-		RE::NiPoint3 posAdjust;
-		RE::NiPoint3 currentPosAdjust;
-		RE::NiPoint3 previousPosAdjust;
-		bool useJitter;
-		std::uint32_t numData;
-		std::uint32_t pad28C;
-	};
-	static_assert(offsetof(CameraStateEntry, viewData) == 0x10);
-	static_assert(offsetof(CameraStateEntry, posAdjust) == 0x260);
-	static_assert(offsetof(CameraStateEntry, previousPosAdjust) == 0x278);
-	static_assert(sizeof(CameraStateEntry) == 0x290);
-
 	/**
-	 * @brief The world camera's frame from the engine camera table, which keys entries on (camera, useJitter):
-	 * the jittered entry the scene draws with, else the unjittered one; nullopt in VR or when neither exists.
+	 * @brief The world camera's frame from the engine camera table; nullopt in VR or when the table has no entry.
 	 */
 	std::optional<UpscalingCamera::CameraFrame> GetWorldCameraFrame()
 	{
-		const auto* camera = RE::Main::WorldRootCamera();
-		if (globals::game::isVR || !camera)
+		if (globals::game::isVR)
 			return std::nullopt;
-		const auto& table = globals::game::graphicsState->GetRuntimeData().cameraDataCacheA;
-		const auto* entries = reinterpret_cast<const CameraStateEntry*>(table.data());
-		const CameraStateEntry* match = nullptr;
-		for (std::uint32_t i = 0; i < table.size(); ++i) {
-			const auto& entry = entries[i];
-			if (entry.referenceCamera != camera)
-				continue;
-			match = &entry;
-			if (entry.useJitter)
-				break;
-		}
+		auto* match = Util::FindWorldCameraEntry();
 		if (!match)
 			return std::nullopt;
-		const auto& view = match->viewData;
+		const auto& view = *match->GetViewData();
+		const auto& runtime = *match->GetFlatRuntimeData();
 		return UpscalingCamera::FromCameraTable(view.viewMat, view.viewProjMatrixUnjittered, view.previousViewProjMatrixUnjittered,
-			float3(match->posAdjust.x, match->posAdjust.y, match->posAdjust.z),
-			float3(match->previousPosAdjust.x, match->previousPosAdjust.y, match->previousPosAdjust.z));
+			float3(runtime.posAdjust.x, runtime.posAdjust.y, runtime.posAdjust.z),
+			float3(runtime.previousPosAdjust.x, runtime.previousPosAdjust.y, runtime.previousPosAdjust.z));
 	}
 }
 
@@ -720,7 +691,7 @@ void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width, u
 		dlssOptions.ultraPerformancePreset = customPreset.value();
 	}
 
-	dlssOptions.preExposure = 1.0f;
+	dlssOptions.preExposure = globals::state->preExposure;
 	dlssOptions.sharpness = 0.0f;
 
 	if (SL_FAILED(result, slDLSSSetOptions(p_viewport, dlssOptions))) {
@@ -1094,13 +1065,6 @@ void Streamline::ConfigureDLSSG(bool enabled)
 		options.mode = sl::DLSSGMode::eDynamic;
 		options.dynamicTargetFrameRate = dynamic.targetFrameRate;
 	}
-	if (upscalingSettings.streamlineLogLevel >= 2 && (options.mode != lastSentDLSSGMode || options.numFramesToGenerate != lastSentDLSSGFrames || options.dynamicTargetFrameRate != lastSentDLSSGTargetFPS)) {
-		lastSentDLSSGMode = options.mode;
-		lastSentDLSSGFrames = options.numFramesToGenerate;
-		lastSentDLSSGTargetFPS = options.dynamicTargetFrameRate;
-		logger::info("[Streamline DX12] DLSS-G options: mode={}, numFramesToGenerate={}, dynamicTargetFrameRate={}",
-			magic_enum::enum_name(options.mode), options.numFramesToGenerate, options.dynamicTargetFrameRate);
-	}
 
 	if (SL_FAILED(result, slDLSSGSetOptions(viewport, options))) {
 		static bool errorLogged = false;
@@ -1109,6 +1073,16 @@ void Streamline::ConfigureDLSSG(bool enabled)
 			logger::error("[Streamline DX12] slDLSSGSetOptions failed: {}", magic_enum::enum_name(result));
 		}
 		return;
+	}
+
+	if (options.mode != lastSentDLSSGMode || options.numFramesToGenerate != lastSentDLSSGFrames || options.dynamicTargetFrameRate != lastSentDLSSGTargetFPS) {
+		lastSentDLSSGMode = options.mode;
+		lastSentDLSSGFrames = options.numFramesToGenerate;
+		lastSentDLSSGTargetFPS = options.dynamicTargetFrameRate;
+		if (upscalingSettings.streamlineLogLevel >= 2) {
+			logger::info("[Streamline DX12] DLSS-G options: mode={}, numFramesToGenerate={}, dynamicTargetFrameRate={}",
+				magic_enum::enum_name(options.mode), options.numFramesToGenerate, options.dynamicTargetFrameRate);
+		}
 	}
 
 	if (enabled) {
@@ -1125,59 +1099,49 @@ void Streamline::ConfigureDLSSG(bool enabled)
 		dlssgResourcesRetained = false;
 		dlssgInputFence.Reset();
 	}
-
-	if (!enabled)
-		dlssgFramesPresentedSinceConfigure = 0;
-
-	if (slDLSSGGetState && enabled) {
-		sl::DLSSGState state{};
-		if (SL_FAILED(stateResult, slDLSSGGetState(viewport, state, &options))) {
-			static uint32_t stateFailCount = 0;
-			if (++stateFailCount % 60 == 0) {
-				logger::warn("[Streamline DX12] slDLSSGGetState has failed {} times: {}", stateFailCount, magic_enum::enum_name(stateResult));
-			}
-		} else {
-			lastDLSSGStatus = state.status;
-			lastDLSSGFramesPresented = state.numFramesActuallyPresented + dlssgFramesPresentedSinceConfigure;
-			dlssgFramesPresentedSinceConfigure = 0;
-
-			static sl::DLSSGStatus lastLoggedStatus = sl::DLSSGStatus::eOk;
-			if (state.status != sl::DLSSGStatus::eOk && state.status != lastLoggedStatus) {
-				lastLoggedStatus = state.status;
-				logger::warn("[Streamline DX12] DLSS-G not generating frames this session: status={}",
-					magic_enum::enum_name(state.status));
-			} else if (state.status == sl::DLSSGStatus::eOk && lastLoggedStatus != sl::DLSSGStatus::eOk) {
-				lastLoggedStatus = sl::DLSSGStatus::eOk;
-				logger::info("[Streamline DX12] DLSS-G status recovered to eOk, now generating frames");
-			}
-
-			// status eOk does not confirm interpolation; numFramesActuallyPresented does.
-			if (globals::features::upscaling.settings.streamlineLogLevel >= 2) {
-				static uint32_t callCount = 0;
-				if (++callCount % 120 == 0) {
-					logger::info("[Streamline DX12] DLSS-G presented {} frames since last query (mode={}, requested {}x)",
-						state.numFramesActuallyPresented, magic_enum::enum_name(options.mode), options.numFramesToGenerate + 1);
-				}
-			}
-		}
-	}
 }
 
 void Streamline::TrackDLSSGInputFence()
 {
+	lastDLSSGFramesPresented = 0;
 	if (!initialized || !slDLSSGGetState || !dlssgResourcesRetained)
 		return;
 
 	sl::DLSSGState state{};
 	if (SL_FAILED(result, slDLSSGGetState(viewport, state, nullptr))) {
 		dlssgInputTargetStale = true;
+		static uint32_t stateFailCount = 0;
+		if (++stateFailCount % 60 == 0) {
+			logger::warn("[Streamline DX12] slDLSSGGetState has failed {} times: {}", stateFailCount, magic_enum::enum_name(result));
+		}
 		return;
 	}
 
 	dlssgInputFence.Track(static_cast<ID3D12Fence*>(state.inputsProcessingCompletionFence), state.lastPresentInputsProcessingCompletionFenceValue);
 	dlssgInputTargetStale = false;
 	++dlssgInputTargetsTracked;
-	dlssgFramesPresentedSinceConfigure += state.numFramesActuallyPresented;
+	if (lastSentDLSSGMode == sl::DLSSGMode::eOff)
+		return;
+
+	lastDLSSGFramesPresented = state.numFramesActuallyPresented;
+	if (state.status != lastDLSSGStatus) {
+		lastDLSSGStatus = state.status;
+		if (state.status != sl::DLSSGStatus::eOk) {
+			logger::warn("[Streamline DX12] DLSS-G not generating frames this session: status={}",
+				magic_enum::enum_name(state.status));
+		} else {
+			logger::info("[Streamline DX12] DLSS-G status recovered to eOk, now generating frames");
+		}
+	}
+
+	// status eOk does not confirm interpolation; numFramesActuallyPresented does.
+	if (globals::features::upscaling.settings.streamlineLogLevel >= 2) {
+		static uint32_t callCount = 0;
+		if (++callCount % 120 == 0) {
+			logger::info("[Streamline DX12] DLSS-G presented {} frames since last query (mode={}, requested {}x)",
+				lastDLSSGFramesPresented, magic_enum::enum_name(lastSentDLSSGMode), lastSentDLSSGFrames + 1);
+		}
+	}
 }
 
 void Streamline::QueueWaitForDLSSGInputs(ID3D12CommandQueue* a_queue)

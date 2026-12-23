@@ -1,7 +1,9 @@
 #include "VolumetricLighting.h"
 
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "InteriorSun.h"
+#include "PhysicalSky.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/Game.h"
@@ -49,7 +51,6 @@ void VolumetricLighting::DrawSettings()
 
 void VolumetricLighting::DrawVolumetricLightingSettings(int32_t& quality, TextureSize& customSize, const bool isInterior, const bool inLocationType)
 {
-	auto& [Width, Height, Depth] = FetchCurrentSizeInUnits(isInterior);
 	const char* qualityNames[] = {
 		T(TKEY("quality_low"), "Low"),
 		T(TKEY("quality_medium"), "Medium"),
@@ -62,87 +63,43 @@ void VolumetricLighting::DrawVolumetricLightingSettings(int32_t& quality, Textur
 			SetupVL();
 	}
 
-	const bool isCustomQuality = static_cast<Quality>(quality) == Quality::Custom;
-	if (!isCustomQuality)
-		ImGui::BeginDisabled();
+	const auto selected = static_cast<Quality>(quality);
+	TextureSize preview = defaultSizeHigh;
+	if (selected == Quality::Low)
+		preview = *gVolumetricLightingSizeLow;
+	else if (selected == Quality::Medium)
+		preview = *gVolumetricLightingSizeMedium;
 
-	if (ImGui::SliderInt(isInterior ? T(TKEY("interior_width"), "Interior Width") : T(TKEY("exterior_width"), "Exterior Width"), &Width, 1, 20, FromUnits(Width, 32), ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
-		customSize.Width = Width * 32;
-		if (inLocationType)
-			SetupVL();
-	}
-
-	if (ImGui::SliderInt(isInterior ? T(TKEY("interior_height"), "Interior Height") : T(TKEY("exterior_height"), "Exterior Height"), &Height, 1, 20, FromUnits(Height, 32), ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
-		customSize.Height = Height * 32;
-		if (inLocationType)
-			SetupVL();
-	}
-
-	if (ImGui::SliderInt(isInterior ? T(TKEY("interior_depth"), "Interior Depth") : T(TKEY("exterior_depth"), "Exterior Depth"), &Depth, 1, 64, FromUnits(Depth, 10), ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
-		customSize.Depth = Depth * 10;
-		if (inLocationType)
-			SetupVL();
-	}
-
-	if (!isCustomQuality)
-		ImGui::EndDisabled();
+	const bool custom = selected == Quality::Custom;
+	auto& size = custom ? customSize : preview;
+	ImGui::BeginDisabled(!custom);
+	auto drawDimension = [](const char* label, int& texels, int step, int maxSteps) {
+		return SettingsControl::InterceptInt(label, texels, [&](int& value) {
+			int units = value / step;
+			if (!ImGui::SliderInt(label, &units, 1, maxSteps, std::to_string(value).c_str(), ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
+				return false;
+			value = units * step;
+			return true;
+		});
+	};
+	bool changed = drawDimension(isInterior ? T(TKEY("interior_width"), "Interior Width") : T(TKEY("exterior_width"), "Exterior Width"), size.Width, 32, 20);
+	changed |= drawDimension(isInterior ? T(TKEY("interior_height"), "Interior Height") : T(TKEY("exterior_height"), "Exterior Height"), size.Height, 32, 20);
+	changed |= drawDimension(isInterior ? T(TKEY("interior_depth"), "Interior Depth") : T(TKEY("exterior_depth"), "Exterior Depth"), size.Depth, 10, 64);
+	ImGui::EndDisabled();
+	if (changed && inLocationType && custom)
+		SetupVL();
 }
 
-inline const char* VolumetricLighting::FromUnits(const int32_t value, const int32_t unitScale)
+void VolumetricLighting::ApplyIfChanged(const Settings& previous)
 {
-	static std::string s;
-	s = std::to_string(value * unitScale);
-	return s.c_str();
-}
-
-VolumetricLighting::TextureSize& VolumetricLighting::FetchCurrentSizeInUnits(const bool interior)
-{
-	auto& size = interior ? interiorSizeInUnits : exteriorSizeInUnits;
-	if (interior) {
-		switch (static_cast<Quality>(settings.InteriorQuality)) {
-		case Quality::Low:
-			size = *gVolumetricLightingSizeLow;
-			break;
-		case Quality::Medium:
-			size = *gVolumetricLightingSizeMedium;
-			break;
-		case Quality::High:
-			size = defaultSizeHigh;
-			break;
-		case Quality::Custom:
-			size = settings.InteriorCustomSize;
-			break;
-		default:
-			break;
-		}
-	} else {
-		switch (static_cast<Quality>(settings.ExteriorQuality)) {
-		case Quality::Low:
-			size = *gVolumetricLightingSizeLow;
-			break;
-		case Quality::Medium:
-			size = *gVolumetricLightingSizeMedium;
-			break;
-		case Quality::High:
-			size = defaultSizeHigh;
-			break;
-		case Quality::Custom:
-			size = settings.ExteriorCustomSize;
-			break;
-		default:
-			break;
-		}
-	}
-
-	size.Height /= 32;
-	size.Width /= 32;
-	size.Depth /= 10;
-
-	return size;
+	// Before the first EarlyPrepass the game addresses aren't ready; that pass applies the settings itself
+	if (loaded && initialised && gVolumetricLightingSizeHigh && settings != previous)
+		SetupVL();
 }
 
 void VolumetricLighting::LoadSettings(json& o_json)
 {
+	const Settings previous = settings;
 	settings = o_json;
 	settings.ExteriorQuality = std::clamp(settings.ExteriorQuality, 0, static_cast<int32_t>(Quality::Count) - 1);
 	settings.InteriorQuality = std::clamp(settings.InteriorQuality, 0, static_cast<int32_t>(Quality::Count) - 1);
@@ -152,11 +109,7 @@ void VolumetricLighting::LoadSettings(json& o_json)
 		size->Height = std::clamp(size->Height, 32, 640);
 		size->Depth = std::clamp(size->Depth, 10, 640);
 	}
-	// Mirror the menu toggle's immediate refresh. initialised gates this: EarlyPrepass's
-	// first run always calls SetupVL itself and is what establishes inInterior, so a
-	// settings load before that has run would otherwise set up the wrong interior/exterior.
-	if (loaded && initialised && gVolumetricLightingSizeHigh)
-		SetupVL();
+	ApplyIfChanged(previous);
 }
 
 void VolumetricLighting::SaveSettings(json& o_json)
@@ -166,13 +119,16 @@ void VolumetricLighting::SaveSettings(json& o_json)
 
 void VolumetricLighting::RestoreDefaultSettings()
 {
+	const Settings previous = settings;
 	settings = {};
-	if (globals::game::isVR)
+	if (globals::game::isVR) {
 		Util::ResetGameSettingsToDefaults(hiddenVRSettings);
-	// Same staleness fix as LoadSettings: without this, "Restore Defaults" doesn't
-	// take effect until the next interior/exterior transition.
-	if (loaded && initialised && gVolumetricLightingSizeHigh)
-		SetupVL();
+		// The reset overwrote the VR toggles, so push them even when the settings did not change.
+		if (loaded && initialised && gVolumetricLightingSizeHigh)
+			SetupVL();
+		return;
+	}
+	ApplyIfChanged(previous);
 }
 
 void VolumetricLighting::PostPostLoad()
@@ -186,10 +142,8 @@ void VolumetricLighting::PostPostLoad()
 		REL::safe_fill(address, REL::NOP, 7);
 		stl::write_thunk_call<CopyResource>(address);
 
-		// Skip volumetric lighting rendering
+		// Skip the engine's volumetric lighting call; RenderAfterOpaqueVR replaces it so the camera matches the scene
 		REL::safe_write(REL::RelocationID(35560, 0).address() + REL::Relocate(0x254, 0), &REL::JMP8, 1);
-		// Move it to render after depth to ensure camera matches rest of scene
-		stl::write_thunk_call<RenderDepth>(REL::RelocationID(35560, 0).address() + REL::Relocate(0x2EE, 0));
 	}
 
 	static_assert(sizeof(TextureSize) == 12);
@@ -281,11 +235,41 @@ void VolumetricLighting::SetVLQuality(const uint32_t quality)
 	RE::SetVolumetricLightingQuality(RE::GetVolumetricLightingDescriptor(), std::clamp<uint32_t>(quality, 0, 2));
 }
 
-void VolumetricLighting::RenderDepth::thunk()
+void VolumetricLighting::RenderAfterOpaqueVR() const
 {
-	func();
-	if (globals::game::bEnableVolumetricLighting && *globals::game::bEnableVolumetricLighting)
-		RE::RenderVolumetricLighting(&RE::GetVolumetricLightingDescriptor(), RE::Main::WorldRootCamera(), false);
+	if (!globals::game::isVR || !globals::game::bEnableVolumetricLighting || !*globals::game::bEnableVolumetricLighting)
+		return;
+
+	CS_GPU_PASS("VolumetricLighting::RenderAfterOpaqueVR");
+
+	auto shadowState = globals::game::shadowState;
+	GET_INSTANCE_MEMBER(renderTargets, shadowState)
+	GET_INSTANCE_MEMBER(setRenderTargetMode, shadowState)
+	GET_INSTANCE_MEMBER(depthStencil, shadowState)
+	GET_INSTANCE_MEMBER(depthStencilSlice, shadowState)
+	GET_INSTANCE_MEMBER(setDepthStencilMode, shadowState)
+	GET_INSTANCE_MEMBER(stateUpdateFlags, shadowState)
+
+	// The engine pass leaves no depth target selected, so without this restore the next depth clear crashes
+	std::array<RE::RENDER_TARGET, 8> savedTargets{};
+	std::array<RE::BSGraphics::SetRenderTargetMode, 8> savedTargetModes{};
+	std::ranges::copy(renderTargets, savedTargets.begin());
+	std::ranges::copy(setRenderTargetMode, savedTargetModes.begin());
+	const auto savedDepthStencil = depthStencil;
+	const auto savedDepthStencilSlice = depthStencilSlice;
+	const auto savedDepthStencilMode = setDepthStencilMode;
+
+	RE::RenderVolumetricLighting(&RE::GetVolumetricLightingDescriptor(), RE::Main::WorldRootCamera(), false);
+
+	// The engine pass leaves the main targets bound, which nulls their SRVs for the compute passes that follow
+	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
+
+	std::ranges::copy(savedTargets, std::begin(renderTargets));
+	std::ranges::copy(savedTargetModes, std::begin(setRenderTargetMode));
+	depthStencil = savedDepthStencil;
+	depthStencilSlice = savedDepthStencilSlice;
+	setDepthStencilMode = savedDepthStencilMode;
+	stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
 }
 
 RE::BSImagespaceShader* VolumetricLighting::CreateShader(const std::string_view& name, const std::string_view& fileName, RE::BSComputeShader* computeShader)
@@ -332,6 +316,25 @@ void VolumetricLighting::SetDimensionsCB() const
 {
 	auto cb = vlDataCB->CB();
 	globals::d3d::context->CSSetConstantBuffers(1, 1, &cb);
+}
+
+void VolumetricLighting::SetGenerateResources(const bool bind) const
+{
+	const auto& physicalSky = globals::features::physicalSky;
+	if (!physicalSky.loaded)
+		return;
+
+	auto* context = globals::d3d::context;
+	// The game binds no per-frame buffer for this dispatch, but the shadow volume lookup reads the camera position from it
+	if (bind) {
+		ID3D11Buffer* perFrame = *globals::game::perFrame.get();
+		context->CSSetConstantBuffers(PerFrameSlot, 1, &perFrame);
+	}
+	// Last frame's volume, since Physical Sky renders it after this pass; cleared after so its UAV bind doesn't conflict
+	ID3D11ShaderResourceView* shadowVolume = bind && physicalSky.texShadowVolume ? physicalSky.texShadowVolume->srv.get() : nullptr;
+	ID3D11ShaderResourceView* shadowMean = bind && physicalSky.texCloudShadowMean ? physicalSky.texCloudShadowMean->srv.get() : nullptr;
+	context->CSSetShaderResources(CloudShadowVolumeSlot, 1, &shadowVolume);
+	context->CSSetShaderResources(CloudShadowMeanSlot, 1, &shadowMean);
 }
 
 void VolumetricLighting::SetGroupCountsHCS(uint32_t& threadGroupCountX, uint32_t& threadGroupCountY) const

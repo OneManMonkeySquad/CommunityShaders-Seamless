@@ -5,6 +5,19 @@
 #include "State.h"
 #include "UnifiedPresetCatalog.h"
 #include "Utils/FileSystem.h"
+#include "Utils/Form.h"
+
+std::string PresetContent::CanonicalFormKey(const std::string& formKey)
+{
+	const auto components = Util::ParseSpid(formKey);
+	if (components.localFormId == 0)
+		return formKey;
+	// Resolved without SpidToFormId, which logs every miss, and discovery describes every pack.
+	auto* handler = RE::TESDataHandler::GetSingleton();
+	if (const auto* form = handler && !components.pluginName.empty() ? handler->LookupForm(components.localFormId, components.pluginName) : nullptr)
+		return Util::FormIdToSpid(form->GetFormID());
+	return Util::FormatSpid(components.localFormId, components.pluginName);
+}
 
 nlohmann::json PresetContent::EditableValue(const File& file, const std::string& path)
 {
@@ -12,9 +25,9 @@ nlohmann::json PresetContent::EditableValue(const File& file, const std::string&
 	if (!file.document || !file.document->contains(pointer))
 		return nullptr;
 	const auto& value = file.document->at(pointer);
-	const auto featureName = IsBaselineFile(file.relative) ? Util::PathToUtf8(file.relative.stem()) :
-	                         IsSceneFile(file.relative)    ? SceneFeatureName(file.relative, *file.document) :
-	                                                         std::string{};
+	const auto featureName = FeatureName(file);
+	if (value.is_number() && !pointer.empty() && pointer.parent_pointer().empty() && BaselineCompatibility::IsAlias(featureName, pointer.back()))
+		return value.get<double>();
 	auto* feature = Feature::FindRegisteredFeatureByShortName(featureName);
 	const auto* defaults = feature && globals::state ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
 	if (defaults && defaults->contains(pointer)) {

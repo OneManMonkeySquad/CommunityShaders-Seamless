@@ -38,17 +38,7 @@ public:
 	bool needPrecompute = false;
 	uint shadowUpdateIdx = 0;
 	std::uint32_t handledTimeJumpRefreshGeneration = 0;
-
-	struct HeightMapMetadata
-	{
-		std::wstring dir;
-		std::string filename;
-		std::string worldspace;
-		float3 pos0, pos1;  // left-top-z=0 vs right-bottom-z=1
-		float2 zRange;
-	};
-	std::unordered_map<std::string, HeightMapMetadata> heightmaps;
-	HeightMapMetadata* cachedHeightmap;
+	std::uint32_t handledHeightMapGeneration = 0;
 
 	struct ShadowUpdateCB
 	{
@@ -79,7 +69,6 @@ public:
 
 	Util::LazyShader<ID3D11ComputeShader> shadowUpdateProgram;
 
-	std::unique_ptr<Texture2D> texHeightMap = nullptr;
 	std::unique_ptr<Texture2D> texShadowHeight = nullptr;
 	// True once UpdateShadow() has actually written texShadowHeight at least once;
 	// gates binding it downstream so a failed/never-run shadow update compute
@@ -88,6 +77,8 @@ public:
 
 	/** @brief Checks whether a valid heightmap is loaded for the current worldspace. */
 	bool IsHeightMapReady();
+	/** @brief Checks whether shadows are enabled and the shadow height texture is computed for the current heightmap. */
+	bool IsShadowMapReady();
 	/** @brief Whether the loaded heightmap is a_worldspace's (or the one whose land it uses). */
 	bool IsHeightMapReady(RE::TESWorldSpace* a_worldspace) const;
 	/**
@@ -97,15 +88,8 @@ public:
 	 */
 	RE::TESWorldSpace* portalWorldspace = nullptr;
 
-	/** @brief Scans for heightmap DDS files and creates constant buffers and compute shaders. */
+	/** @brief Discovers heightmaps and creates constant buffers and compute shaders. */
 	virtual void SetupResources() override;
-
-	/**
-	 * @brief Parses a heightmap DDS filename to extract worldspace metadata.
-	 * @param p The filesystem path to the DDS file.
-	 * @param xlodgen_style Whether the filename follows xLODGen naming conventions.
-	 */
-	void ParseHeightmapPath(std::filesystem::path p, bool xlodgen_style);
 
 	/** @brief Compiles the shadow update compute shader from HLSL source. */
 	void CompileComputeShaders();
@@ -125,8 +109,6 @@ public:
 	virtual void DataLoaded() override;
 	/** @brief Requests celestial synchronization after loading an existing save. */
 	virtual void GameLoaded() override;
-	/** @brief Loads the heightmap DDS for the current worldspace if not already cached. */
-	void LoadHeightmap();
 	/** @brief Creates the shadow height texture after a new heightmap is loaded. */
 	void Precompute();
 	/**
@@ -136,6 +118,8 @@ public:
 	 */
 	bool UpdateShadow(bool a_refreshImmediately);
 
+	/** @brief Binds the shadow height texture at t60 for pixel and compute shaders, or null when no valid capture exists. */
+	void BindShadowHeight(ID3D11DeviceContext* a_context);
 	/** @brief Binds the shadow height texture to shader resource slots for reflection rendering. */
 	virtual void ReflectionsPrepass() override;
 

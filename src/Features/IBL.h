@@ -32,7 +32,7 @@ public:
 	/** @brief SeamlessSkyrim: the last outdoor IBL, row 0 envIBLTexture's, row 1 skyIBLTexture's, for the
 	 *  street merged into an interior; bound at kOutdoorIBLSlot (IBL.hlsli OutdoorIBLTexture). */
 	Texture2D* outdoorIBLTexture = nullptr;
-	static constexpr UINT kOutdoorIBLSlot = 75;
+	static constexpr UINT kOutdoorIBLSlot = 108;
 	Util::LazyShader<ID3D11ComputeShader> diffuseIBLCS;
 	/**
 	 * @brief Set by Prepass() when the diffuse IBL shader dispatched this frame; read by
@@ -63,6 +63,9 @@ public:
 	json GetDiagnostics() override;
 	/** @brief Projects environment and sky cubemaps into spherical harmonics and binds the resulting IBL textures. */
 	virtual void Prepass() override;
+
+	/** @brief Binds the environment and sky IBL textures to the pixel shader, or nulls them when this frame has none. */
+	void BindDynamicTextures(ID3D11DeviceContext* a_context);
 	/** @brief Creates IBL textures, compiles the diffuse IBL compute shader, and loads static fallback cubemaps. */
 	virtual void SetupResources() override;
 	/** @brief Releases the cached diffuse IBL compute shader so it can be recompiled. */
@@ -83,6 +86,8 @@ public:
 		bool DisableInInteriors = true;
 		bool DisableInWorldMap = true;
 		bool DisableInLoadingScreen = true;
+		uint EnableReflectionFallback = 1;
+		float ReflectionFallbackDistance = 1024.0f;
 	} settings;
 
 	struct alignas(16) PerFrame
@@ -97,8 +102,12 @@ public:
 		float SkyIBLSaturation;
 		float FogAmount;
 		uint DALCMode;
+		uint EnableReflectionFallback;
+		float ReflectionFallbackDistance;
 		uint ENBSkyFalloff;
 		float pad0;
+		float pad1;
+		float pad2;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
@@ -115,6 +124,10 @@ public:
 	PerFrame GetCommonBufferData() const;
 	/** @brief Returns true when IBL should be suppressed in the current scene for menus or interior cells. */
 	bool IsDisabledForCurrentScene() const;
+	/** @brief Returns whether exterior reflections supply a separate sky irradiance source. */
+	bool UsesReflectionRadiance() const;
+	/** @brief Requests exterior sky-lighting radiance and returns the best available ground probe for this frame. */
+	ID3D11ShaderResourceView* RequestSkyRadiance();
 	/** @brief Returns true when Effects 11 owns IBL (not handed off to CS) with its own image based lighting enabled, overriding these settings. */
 	bool IsManagedByENB() const;
 	/** @brief SeamlessSkyrim: the street merged into an interior is lit with its outdoor IBL now
@@ -133,6 +146,7 @@ private:
 	std::array<uint, 2> captureColorSpace{};
 	UINT clearedFaces = 0;
 	UINT validFaces = 0;
+	std::optional<uint32_t> lastRadianceRequestFrame;
 	// SeamlessSkyrim: walked out of an interior, the street keeps the IBL it was lit with from
 	// inside (outdoorIBLTexture) until the cubemaps it is worked out from show the outdoors.
 	bool lastPrepassInterior = false;

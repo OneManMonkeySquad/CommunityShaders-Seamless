@@ -3,6 +3,7 @@
 #pragma once
 #include "RE/Skyrim.h"
 #include "Utils/BoundPoints.h"
+#include <array>
 #include <functional>
 #include <span>
 #include <string>
@@ -39,6 +40,14 @@ namespace Util
 	inline float3 ToFloat3(const RE::NiPoint3& a_point)
 	{
 		return { a_point.x, a_point.y, a_point.z };
+	}
+
+	/** @brief The four lanes of a Havok vector as floats. */
+	inline std::array<float, 4> ToArray(const RE::hkVector4& a_vector)
+	{
+		alignas(16) std::array<float, 4> values;
+		_mm_store_ps(values.data(), a_vector.quad);
+		return values;
 	}
 
 	/** @brief World-space capsule used to approximate an actor collision shape. */
@@ -97,6 +106,8 @@ namespace Util
 	 * @param a_callback Callback invoked once for each actor.
 	 */
 	void ForEachLoadedActor(const std::function<void(RE::Actor*)>& a_callback);
+	// Stop resolving further high-process handles when the visitor returns false.
+	void ForEachLoadedActorWhile(const std::function<bool(RE::Actor*)>& a_callback);
 
 	/**
 	 * @brief Visits every geometry below a scenegraph root.
@@ -104,6 +115,8 @@ namespace Util
 	 * @param a_callback Callback invoked for each geometry.
 	 */
 	void ForEachGeometry(RE::NiAVObject* a_root, const std::function<void(RE::BSGeometry*)>& a_callback);
+	// Stop scenegraph traversal when the visitor returns false.
+	void ForEachGeometryWhile(RE::NiAVObject* a_root, const std::function<bool(RE::BSGeometry*)>& a_callback);
 
 	/**
 	 * @brief Visits every collision object below a scenegraph root without trusting a child array the game is releasing.

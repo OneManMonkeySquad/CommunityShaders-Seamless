@@ -1,20 +1,37 @@
 #ifndef __MATH_DEPENDENCY_HLSL__
 #define __MATH_DEPENDENCY_HLSL__
 
-#define EPSILON_SSS_ALBEDO 1e-3f               // For albedo clamping in SSS calculations
-#define EPSILON_SKIN_ALBEDO 0.001f             // Minimum per-channel skin base color to prevent SSS division explosion
-#define EPSILON_DOT_CLAMP 1e-5f                // For dot product clamping
-#define EPSILON_DEPTH_SKY 1e-5f                // Depth threshold for sky/unrendered pixel detection (raw reversed-Z near zero)
-#define EPSILON_DIVISION 1e-6f                 // For division to avoid division by zero
-#define EPSILON_GLINTS 1e-8f                   // For glints calculations
-#define EPSILON_WEIGHT_SUM 1e-10f              // For weight normalization
-#define EPSILON_LENGTH_SQ 1e-20f               // Minimum dot(v,v) before rsqrt to avoid inf on degenerate vectors
-#define EPSILON_WIND_GEOMETRY 1e-4f            // Minimum linear extent or magnitude for wind geometry
-#define EPSILON_WIND_HEIGHT 1e-3f              // Minimum tree/collider height treated as non-degenerate
-#define EPSILON_WIND_LENGTH_SQ 1e-6f           // Minimum squared length for wind direction checks
-#define EPSILON_WIND_RESPONSE 1e-5f            // Minimum wind response magnitude for stable normalization
-#define EPSILON_DAMPED_SPRING_FREQUENCY 1e-3f  // Minimum damped-spring frequency
-#define EPSILON_DAMPED_SPRING_RADICAND 1e-5f   // Minimum damped-spring radicand
+#define EPSILON_SSS_ALBEDO 1e-3f    // For albedo clamping in SSS calculations
+#define EPSILON_SKIN_ALBEDO 0.001f  // Minimum per-channel skin base color to prevent SSS division explosion
+#define EPSILON_DOT_CLAMP 1e-5f     // For dot product clamping
+#define EPSILON_DEPTH_SKY 1e-5f     // Depth threshold for sky/unrendered pixel detection (raw reversed-Z near zero)
+#define EPSILON_DIVISION 1e-6f      // For division to avoid division by zero
+#define EPSILON_GLINTS 1e-8f        // For glints calculations
+#define EPSILON_WEIGHT_SUM 1e-10f   // For weight normalization
+#define EPSILON_LENGTH_SQ 1e-20f    // Minimum dot(v,v) before rsqrt to avoid inf on degenerate vectors
+
+#define EPSILON_DIVISION_COARSE 1e-4f       // For division by positive physical magnitudes (depth, radius, time, gravity)
+#define EPSILON_DIVISION_FINE 1e-8f         // For inversion or normalization by squared lengths, depth deltas or clip w that can be near zero
+#define EPSILON_LENGTH_SQ_DEGENERATE 1e-6f  // Minimum squared length of a direction, normal or motion vector before normalizing
+#define EPSILON_LENGTH_SQ_INVERSE 1e-12f    // Minimum squared length before it is inverted or normalized
+#define EPSILON_LIFETIME 1e-4f              // Minimum positive particle lifetime
+#define EPSILON_SWEEP_DISTANCE 1e-5f        // Minimum sweep travel, approach or distance change for a contact
+#define EPSILON_COLLISION_TIE 1e-4f         // Minimum difference between two contact times before the earlier one wins
+#define EPSILON_AGE_WEIGHT_LIFETIME 1e-3f   // Minimum particle lifetime before the age weight scales by its inverse
+#define EPSILON_DEPTH_RANGE_DIVISION 1e-5f  // For radial-depth range normalization denominators
+#define EPSILON_SPEED 1e-5f                 // Minimum speed before a velocity is normalized to a direction
+#define EPSILON_FLUID_WEIGHT 1e-5f          // Minimum fluid cell weight before its velocity is divided out
+#define EPSILON_PROJECTION_DIVISION 1e-5f   // For projection-scale denominators in debug geometry
+#define EPSILON_LOG_INPUT 1e-7f             // Minimum uniform sample before log
+#define EPSILON_DEPTH_FAR_PLANE 1e-7f       // Captured depth this close to 1 hit nothing
+#define EPSILON_CONTACT_THICKNESS 0.01f     // Minimum particle contact radius and footprint, in game units
+#define EPSILON_CONTACT_PLANE 0.05f         // Distance from a surface plane still counted as touching, in game units
+
+#define EPSILON_LIFETIME_COARSE 0.001f             // Minimum particle or splat lifetime before age/lifetime division
+#define EPSILON_DIVISION_COARSEST 0.001f           // For division by positive physical magnitudes that need a larger floor than EPSILON_DIVISION_COARSE
+#define EPSILON_LENGTH_SQ_DEGENERATE_COARSE 1e-5f  // Coarser minimum squared length before normalizing a low-precision direction
+#define EPSILON_MAPPING_SCALE 1e-9f                // Minimum ripple mapping scale before division
+#define EPSILON_SCALE_RECIPROCAL 1e-20f            // Minimum coating scale before its reciprocal
 
 #define DEPTH_SKY_SENTINEL 999999.0f  // Linearized depth sentinel for sky/unmapped pixels (beyond any real geometry)
 
@@ -48,6 +65,15 @@ namespace Math
 		return pow(abs(base), exponent);
 	}
 
+	/** @brief Interpolates angles in radians along the shortest arc, wrapping to [0, TAU). */
+	float LerpAngle(float angle, float target, float weight)
+	{
+		float difference = target - angle;
+		difference -= TAU * round(difference * (1.0f / TAU));
+		float turned = angle + difference * weight;
+		return turned - TAU * floor(turned * (1.0f / TAU));
+	}
+
 	/** @brief The pixel's slot in its 2x2 quad, 0 or 1 per axis. @param pixelPos SV_Position.xy. */
 	float2 QuadPixel(float2 pixelPos)
 	{
@@ -70,6 +96,19 @@ namespace Math
 	{
 		v -= quadPixel.x * ddx_fine(v);
 		return v - quadPixel.y * ddy_fine(v);
+	}
+
+	/// @brief Rebuild blue for a two-channel (BC5 UNORM) tangent-space normal map sample
+	/// @param rawNormal Raw 0..1 normal map sample, before any layer blend or unpack
+	/// @return The sample with blue rebuilt from red and green when blue is exactly 0, otherwise unchanged
+	/// @note BC5 samples with blue = 0 at every mip and under any filter, and no outward tangent-space normal
+	/// encodes it (z >= 0 means blue >= 0.5). Not for model-space normals, which can legitimately encode
+	/// blue = 0. BC5 SNORM is not supported: its red and green are already signed.
+	float3 ReconstructTwoChannelNormal(float3 rawNormal)
+	{
+		float2 xy = rawNormal.xy * 2.0f - 1.0f;
+		float z = sqrt(saturate(1.0f - dot(xy, xy)));
+		return rawNormal.z == 0.0f ? float3(rawNormal.xy, z * 0.5f + 0.5f) : rawNormal;
 	}
 }
 

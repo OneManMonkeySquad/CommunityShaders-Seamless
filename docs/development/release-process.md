@@ -38,7 +38,7 @@ PRs are squash-merged, so the **PR title** becomes the commit message that seman
 
 After every release reconciles, `main` is an ancestor of `dev`, so every tag on `main` is reachable from `dev`. The `Release: Semantic Version` workflow keeps this invariant in two ways depending on the promotion source:
 
-- **dev → main promotion** (minor/major): `main` fast-forwards to the `dev` SHA, semantic-release appends a `chore(release):` commit on top, then `dev` fast-forwards to absorb that commit. No history rewrites.
+- **dev → main promotion** (minor/major): `main` fast-forwards to the `dev` SHA, semantic-release appends a `chore(release):` commit on top, then `dev` fast-forwards to absorb that commit. If `dev` gained commits during the release, `main` is merged into `dev` instead (a `chore(release): merge main into dev` commit). No history rewrites.
 - **hotfix-staging → main promotion** (current-line patch): `main` fast-forwards to the hotfix-staging SHA, semantic-release appends the `chore(release):` commit, then `dev` is **rebase-reconciled** onto the new `main`. `git rebase` drops `dev`'s originals of the cherry-picked fixes (patch-id match) and replays any unique `dev` work on top. This is the only place the workflow force-pushes (`--force-with-lease`).
 
 After a hotfix release, open PRs targeting `dev` are auto-rebased by the `Auto-rebase open PRs` workflow. PRs from forks need "Allow edits by maintainers" enabled or the action silently skips them; drafts and PRs labeled `no-auto-rebase` are also excluded.
@@ -61,6 +61,18 @@ After a hotfix release, open PRs targeting `dev` are auto-rebased by the `Auto-r
 
 1. Cut RCs from `dev`: dispatch **Release: Semantic Version** on `dev`, `ff_target` empty → `vX.Y.Z-rc.N`.
 2. When ready, dispatch **Release: Semantic Version** on `main` with `ff_target = <dev SHA>` (typically the latest RC's SHA). The workflow FFs `main`, runs semantic-release to cut stable, then FFs `dev` to absorb the `chore(release):` commit.
+
+### Manual packaging and Nexus upload
+
+Check **Manual Release** when dispatching **Release: Semantic Version**, or add `-f manual_release=true` to the usual `gh workflow run release-semantic.yaml` command. The checkbox defaults to off. A two-phase promotion carries the choice into the second run.
+
+1. Follow the usual promotion steps above. Validation, versioning, tagging and branch reconciliation still run. The workflow leaves a GitHub draft with release notes.
+2. Build and [validate](release-validation.md) the artifacts locally from that tag, including the FOMOD with both shader caches. Attach the files to the draft and publish it.
+3. Upload the same AIO to Nexus manually. Publishing a stable release still triggers the Discord announcement.
+
+If a manual release fails, retry it with **Manual Release** still checked. An unchecked retry can tag the manual release commit, and that tag skips the Nexus upload.
+
+The release commit records `Manual-Release: vX.Y.Z` for that exact tag. If promotion leaves all version files unchanged, semantic-release creates an empty commit to record the choice. **Release: Build Artifacts** checks the tagged commit on push and publication so it skips automatic builds and Nexus uploads even if the draft is edited. Explicit rebuild and Nexus upload dispatches remain available.
 
 ### Two-phase promotion
 
@@ -99,7 +111,7 @@ Beta = True
 - `Feature::GetReleaseStage()` returns `ReleaseStage::{Release, Beta, Alpha}` by looking the short name up in the baked sets. Resolve it once and pass it around; it is not cached.
 - `IsAlpha()` / `IsBeta()` convenience predicates.
 - `static GetReleaseStageTag(ReleaseStage)` returns the localized `[ALPHA]` / `[BETA]` marker (empty for Release). It takes the stage so callers that already resolved it avoid a redundant lookup.
-- `IsDisabledByDefault()` returns `true` for any non-Release stage, so **Alpha/Beta features start disabled on first install**. Users can still enable them via the "Disable at Boot" menu; do not add a redundant `IsDisabledByDefault` override on a feature that already carries a stage flag.
+- Alpha and Beta features start disabled unless their feature INI sets `EnableAtBoot = True`. CMake and the AIO shader-cache builder read this flag. A saved "Disable at Boot" preference takes precedence.
 
 ### UI
 
@@ -140,7 +152,7 @@ The release attach job (`_attach-release-artifacts.yaml`) wraps the AIO in a FOM
 
 A release with a dropped cache is still valid; look for these warnings in the attach job when a cache option is unexpectedly missing.
 
-Release caches combine the validation matrix with the live-captured engine variants and standalone feature shaders in `.github/configs/shader-cache-inputs.json`. To refresh that supplementary capture, run the default AIO profile with Debug logging, load an outdoor scene, and run `python tools/build-shader-cache.py --capture-inputs <OpenShaders.log> .github/configs/shader-cache-inputs.json`. The builder checks the captured feature profile, removes debug compiler flags, and maps engine descriptors and macros to SE or VR. Standalone cache names use relative shader paths, so the installed game location does not change them. VR caches exclude features that do not support VR.
+Release caches combine the validation matrix with the live-captured engine variants and standalone feature shaders in `.github/configs/shader-cache-inputs.json`. Physical Sky queues all shaders when it loads at boot, including volumetric clouds. The release builder reads the same declarations from `src/Features/PhysicalSky/ShaderPrograms.def` for SE/AE and VR. To refresh that supplementary capture, run the default AIO profile with Debug logging, load an outdoor scene, and run `python tools/build-shader-cache.py --capture-inputs <OpenShaders.log> .github/configs/shader-cache-inputs.json`. The builder checks the captured feature profile, removes debug compiler flags, and maps engine descriptors and macros to SE or VR. Standalone cache names use relative shader paths, so the installed game location does not change them. VR caches exclude features that do not support VR.
 
 Both the local builder and release CI require zero shader warnings except the existing X1519 suppression. Verify extracted caches with `tools/verify_shader_cache.py artifact`, then use its `snapshot` and `session` commands for the live reuse check. A matching default installation must leave the cache unchanged and load every queued shader from disk; changing shader defines or installing shader overrides can require additional variants.
 

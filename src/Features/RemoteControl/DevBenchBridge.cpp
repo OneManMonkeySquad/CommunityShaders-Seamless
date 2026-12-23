@@ -20,7 +20,6 @@
 
 #ifdef DEVBENCH_BRIDGE_ENABLED
 
-#	include "BaselineManager.h"
 #	include "CSEditor/EditorWindow.h"
 #	include "CSEditor/SceneManager/SceneSettingsManager.h"
 #	include "Feature.h"
@@ -43,6 +42,7 @@
 #	include "Features/RemoteControl/ToolSpecs/LightHighlightTool.h"
 #	include "Features/RemoteControl/ToolSpecs/MenuExt.h"
 #	include "Features/RemoteControl/ToolSpecs/NvPerfTool.h"
+#	include "Features/RemoteControl/ToolSpecs/OsActionsTool.h"
 #	include "Features/RemoteControl/ToolSpecs/PluginApiTool.h"
 #	include "Features/RemoteControl/ToolSpecs/ProfilerTool.h"
 #	include "Features/RemoteControl/ToolSpecs/SettingsTool.h"
@@ -53,6 +53,9 @@
 #	include "Globals.h"
 #	include "I18n/I18n.h"
 #	include "Menu.h"
+#	include "OSAPI/OSPluginApi.h"
+#	include "Presets/PresetProvider.h"
+#	include "Presets/UnifiedPresetCatalog.h"
 #	include "Profiler.h"
 #	include "ShaderCache.h"
 #	include "State.h"
@@ -76,10 +79,10 @@
 #	include <functional>
 #	include <future>
 #	include <memory>
+#	include <array>
 #	include <mutex>
 #	include <optional>
 #	include <stdexcept>
-#	include <thread>
 #	include <unordered_map>
 #	include <unordered_set>
 
@@ -94,13 +97,13 @@ namespace
 		return storage.emplace_back(I18n::ExpandBrand(a_template)).c_str();
 	}
 
-	// Main thread only: the only features toggle may switch back on. One off for any other
+	// Render thread only: the only features toggle may switch back on. One off for any other
 	// reason was never loaded, or turned itself off during boot, and must stay off.
 	std::unordered_set<Feature*> g_toggledOffFeatures;
 
 	// Current render frame, used as a coarse "enqueued at" stamp so callers can poll
 	// `inspect kind=openshaders` until frame_count advances past it (i.e. a queued
-	// main-thread task has had at least one tick to run). Safe from any thread (atomic load).
+	// render task has had at least one tick to run). Safe from any thread (atomic load).
 	uint EnqueuedFrame()
 	{
 		return globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
@@ -142,66 +145,53 @@ namespace
 		a_write(a_sink, dumped.c_str());
 	}
 
-	bool QueueOnThread(std::function<void()> a_run, Util::DevBenchUx::ExecutionThread a_thread)
+	// SKSE tasks run on job threads alongside the frame, so bridge work queues onto the render thread.
+	bool QueueOnRenderThread(std::function<void()> a_run)
 	{
-		if (a_thread == Util::DevBenchUx::ExecutionThread::Render) {
-			if (!globals::menu)
-				return false;
-			globals::menu->RequestRenderTask(std::move(a_run));
-			return true;
-		}
-		auto* task = SKSE::GetTaskInterface();
-		if (!task)
+		if (!globals::menu)
 			return false;
-		task->AddTask(std::move(a_run));
+		globals::menu->RequestRenderTask(std::move(a_run));
 		return true;
 	}
 
-	json UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread a_thread)
+	json UnavailableRenderQueue()
 	{
-		return json{ { "error", a_thread == Util::DevBenchUx::ExecutionThread::Render ? "Menu render queue unavailable" : "SKSE task interface unavailable" } };
+		return json{ { "error", "Menu render queue unavailable" } };
 	}
 
-	// Run a task on its registered owner thread and return its result. Bridge handlers run on devbench's
+	// Run a task on the render thread and return its result. Bridge handlers run on devbench's
 	// listener thread; work that touches state the render/UI thread mutates (A/B fields, JSON
 	// snapshots, feature settings, capture triggers) must marshal or it races. Blocks the
-	// handler briefly, bounded so a stalled owner thread (e.g. mid-load) can't hang it.
+	// handler briefly, bounded so a stalled render thread (e.g. mid-load) can't hang it.
 	//
 	// The body may have SIDE EFFECTS (set/reset apply settings; capture triggers a frame), so a
 	// `cancelled` flag is checked at task entry: if we already gave up waiting, the task skips
 	// the body rather than mutating state after we reported a timeout. shared_ptr state so a
 	// task that runs after we return doesn't dangle. (Best-effort: a task that starts exactly at
 	// the timeout boundary can still run — the flag eliminates the common stalled-thread case.)
-	json RunOnThread(std::function<json()> a_run, Util::DevBenchUx::ExecutionThread a_thread)
+	json RunOnRenderThread(std::function<json()> a_run)
 	{
-		const std::string threadName = a_thread == Util::DevBenchUx::ExecutionThread::Render ? "render" : "main";
 		auto prom = std::make_shared<std::promise<json>>();
 		auto cancelled = std::make_shared<std::atomic<bool>>(false);
 		auto fut = prom->get_future();
-		const bool queued = QueueOnThread([prom, cancelled, threadName, run = std::move(a_run)]() {
+		const bool queued = QueueOnRenderThread([prom, cancelled, run = std::move(a_run)]() {
 			if (cancelled->load(std::memory_order_acquire))
 				return;  // handler already timed out and returned — don't run a side-effecting body late
 			try {
 				prom->set_value(run());
 			} catch (const std::exception& e) {
-				prom->set_value(json{ { "error", std::format("task threw on {} thread", threadName) }, { "detail", e.what() } });
+				prom->set_value(json{ { "error", "task threw on render thread" }, { "detail", e.what() } });
 			} catch (...) {
-				prom->set_value(json{ { "error", std::format("task threw on {} thread", threadName) }, { "detail", "non-std exception" } });
+				prom->set_value(json{ { "error", "task threw on render thread" }, { "detail", "non-std exception" } });
 			}
-		},
-			a_thread);
+		});
 		if (!queued)
-			return UnavailableTaskQueue(a_thread);
+			return UnavailableRenderQueue();
 		if (fut.wait_for(std::chrono::milliseconds(5000)) != std::future_status::ready) {
 			cancelled->store(true, std::memory_order_release);
-			return json{ { "error", std::format("{} thread did not run within 5000ms (mid-load?)", threadName) } };
+			return json{ { "error", "render thread did not run within 5000ms (mid-load?)" } };
 		}
 		return fut.get();
-	}
-
-	json RunOnMainThread(std::function<json()> a_run)
-	{
-		return RunOnThread(std::move(a_run), Util::DevBenchUx::ExecutionThread::Main);
 	}
 
 	// ---- feature: list / get / set / reset / toggle -----------------------------------
@@ -246,6 +236,14 @@ namespace
 			}
 			entry["restartFields"] = restartFields;
 		}
+		if (const auto lock = f->loaded ? Feature::FindSettingsLock(f->GetShortName()) : Feature::SettingsLock{}) {
+			const auto* provider = UnifiedPresetCatalog::FindHandoffProvider(f->GetShortName());
+			entry["settingsLock"] = json{
+				{ "owner", lock.owner->GetShortName() },
+				{ "reason", lock.reason },
+				{ "canHandBack", provider && !provider->IsFeatureHandedOff(f->GetShortName()) },
+			};
+		}
 		return entry;
 	}
 
@@ -254,9 +252,7 @@ namespace
 		const std::string action = a_args.value("action", std::string("list"));
 
 		if (action == "list") {
-			// Marshal: FeatureEntry reads Feature::loaded and restart-gated settings bytes that
-			// main-thread toggles / settings-loads mutate.
-			return RunOnMainThread([]() {
+			return RunOnRenderThread([]() {
 				// One guard for the whole listing: FeatureEntry diffs live settings bytes against
 				// boot values, which a scene override would otherwise report as a pending restart.
 				State::SettingsLayerGuard settingsLayerGuard;
@@ -273,7 +269,7 @@ namespace
 			if (!a_args.contains("enabled") || !a_args["enabled"].is_boolean())
 				return json{ { "error", "missing required boolean parameter 'enabled'" } };
 			const bool enabled = a_args["enabled"].get<bool>();
-			return RunOnMainThread([shortName, action, enabled]() -> json {
+			return RunOnRenderThread([shortName, action, enabled]() -> json {
 				auto& features = Feature::GetFeatureList();
 				const auto target = std::ranges::find_if(features, [&shortName](Feature* feature) { return feature->GetShortName() == shortName; });
 				if (target == features.end())
@@ -285,6 +281,19 @@ namespace
 					return json{ { "error", "could not save feature preference" }, { "shortName", shortName } };
 				return json{ { "action", action }, { "shortName", shortName }, { "saved", true },
 					{ "favorite", globals::state->IsFeatureFavorite(shortName) }, { "enabledAtBoot", !globals::state->IsFeatureDisabled(shortName) } };
+			});
+		}
+
+		if (action == "handoff") {
+			if (!a_args.contains("enabled") || !a_args["enabled"].is_boolean())
+				return json{ { "error", "missing required boolean parameter 'enabled'" } };
+			const bool enabled = a_args["enabled"].get<bool>();
+			return RunOnRenderThread([shortName, enabled]() -> json {
+				if (!UnifiedPresetCatalog::FindHandoffProvider(shortName))
+					return json{ { "error", "no preset provider can hand off this feature right now" }, { "shortName", shortName } };
+				if (!UnifiedPresetCatalog::GetSingleton().SetSceneControl(shortName, enabled))
+					return json{ { "error", "could not save the handoff choice" }, { "shortName", shortName } };
+				return json{ { "action", "handoff" }, { "shortName", shortName }, { "handedOff", enabled } };
 			});
 		}
 
@@ -305,22 +314,19 @@ namespace
 				return json{ { "error", "unknown or missing shortName" }, { "shortName", shortName } };
 			if (target->IsAlwaysEnabled())
 				return json{ { "error", "feature is always enabled" }, { "shortName", shortName } };
-			auto* task = SKSE::GetTaskInterface();
-			if (!task)
-				return json{ { "error", "SKSE task interface unavailable" }, { "shortName", shortName } };
 			const uint frame = EnqueuedFrame();
 			// If `enabled` is omitted we flip the CURRENT value — but that read must happen on
-			// the main thread INSIDE the task: computing !target->loaded here on the listener
+			// the render thread INSIDE the task: computing !target->loaded here on the listener
 			// thread lets concurrent toggles all observe the same stale value and enqueue
 			// identical results. With an explicit `enabled`, apply it verbatim.
 			// Threading contract: Feature::loaded is a public flag the render pipeline reads
 			// per-frame via ForEachLoadedFeature without synchronization, hot-toggled by direct
-			// assignment — touch it ONLY on the main thread. The applied value is reported via
+			// assignment — touch it ONLY on the render thread. The applied value is reported via
 			// the openshaders.feature.changed event (authoritative; the response can't know an
 			// implicit flip's result synchronously).
 			const bool hasExplicit = a_args.contains("enabled");
 			const bool explicitVal = a_args.value("enabled", false);
-			task->AddTask([target, hasExplicit, explicitVal, shortName]() {
+			const bool queued = QueueOnRenderThread([target, hasExplicit, explicitVal, shortName]() {
 				const bool applied = hasExplicit ? explicitVal : !target->loaded;
 				if (applied && !target->loaded && !g_toggledOffFeatures.contains(target)) {
 					if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
@@ -344,18 +350,25 @@ namespace
 				}
 				if (wantsUnsupportedRuntime)
 					logger::warn("DevBenchBridge: enabling '{}' via Developer Mode override despite being unsupported on the current runtime", shortName);
-				State::SettingsLayerGuard settingsLayerGuard;
-				if (target->loaded && !applied) {
-					target->OnRuntimeDisabled();
-					g_toggledOffFeatures.insert(target);
+				{
+					State::SettingsLayerGuard settingsLayerGuard;
+					if (target->loaded && !applied) {
+						target->OnRuntimeDisabled();
+						g_toggledOffFeatures.insert(target);
+					}
+					if (target->loaded != applied) {
+						target->loaded = applied;
+						globals::state->InvalidateEditsUnderBaselines(target);
+					}
+					globals::shaderCache->ResetActiveShaderTracking();
 				}
-				target->loaded = applied;
-				globals::shaderCache->ResetActiveShaderTracking();
 				if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
 					const std::string payload = json{ { "shortName", shortName }, { "enabled", applied } }.dump();
 					dvb->EmitEvent("openshaders.feature.changed", payload.c_str());
 				}
 			});
+			if (!queued)
+				return UnavailableRenderQueue();
 			json r{ { "action", "toggle" }, { "shortName", shortName }, { "queued", true }, { "enqueued_at_frame", frame } };
 			if (hasExplicit)
 				r["requested"] = explicitVal;  // implicit flip's result arrives via the event
@@ -365,26 +378,24 @@ namespace
 		if (shortName.empty())
 			return json{ { "error", "missing required parameter 'shortName'" }, { "action", action } };
 
-		// get / set / reset operate on a loaded feature. FindFeatureByShortName filters on
-		// Feature::loaded, which queued toggle tasks mutate on the main thread — so resolve the
-		// target INSIDE the main-thread path for each action, never on the listener thread.
+		// Resolve the loaded feature inside the queued action so toggles cannot stale a listener-side lookup.
 
 		if (action == "get") {
-			return RunOnMainThread([shortName]() -> json {
+			return RunOnRenderThread([shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
 				State::SettingsLayerGuard settingsLayerGuard;
 				json blob;
 				feature->SaveSettings(blob);
-				return blob;
+				return json{ { "shortName", shortName }, { "settings", std::move(blob) } };
 			});
 		}
 
 		// Live runtime stats (not persisted settings) via Feature::GetDiagnostics;
 		// see LightLimitFix for the reference override. Empty object if unimplemented.
 		if (action == "diagnostics") {
-			return RunOnMainThread([shortName]() -> json {
+			return RunOnRenderThread([shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -396,11 +407,11 @@ namespace
 		// via Feature::GetRuntimeFlags/SetRuntimeFlag; see LightLimitFix for
 		// the reference override. Empty object / false if unimplemented.
 		if (action == "runtimeGet") {
-			return RunOnMainThread([shortName]() -> json {
+			return RunOnRenderThread([shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
-				return feature->GetRuntimeFlags();
+				return json{ { "shortName", shortName }, { "flags", feature->GetRuntimeFlags() } };
 			});
 		}
 
@@ -411,7 +422,7 @@ namespace
 				return json{ { "error", "missing required boolean parameter 'value'" } };
 			std::string flagName = a_args["name"];
 			bool flagValue = a_args["value"];
-			return RunOnMainThread([shortName, flagName, flagValue]() -> json {
+			return RunOnRenderThread([shortName, flagName, flagValue]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -420,21 +431,21 @@ namespace
 						{ "error", "unrecognized runtime flag" },
 						{ "shortName", shortName },
 						{ "name", flagName },
-						{ "hint", "must match a key from feature(action='runtimeGet')" }
+						{ "hint", "must match a key of feature(action='runtimeGet')'s flags" }
 					};
 				logger::info("DevBenchBridge: feature(runtimeSet, {}, {}) applied", shortName, flagName);
 				return json{ { "action", "runtimeSet" }, { "shortName", shortName }, { "name", flagName }, { "applied", true } };
 			});
 		}
 
-		// set / reset resolve + apply on the main thread and report the real outcome: an invalid
+		// set / reset resolve + apply on the render thread and report the real outcome: an invalid
 		// shortName must NOT come back as a fake success. Synchronous (LoadSettings is fast), so
 		// the lookup race is avoided AND the caller learns whether the mutation actually applied.
 		if (action == "set") {
 			if (!a_args.contains("settings") || !a_args["settings"].is_object())
 				return json{ { "error", "missing required object parameter 'settings'" } };
 			json blob = a_args["settings"];
-			return RunOnMainThread([blob, shortName]() mutable -> json {
+			return RunOnRenderThread([blob, shortName]() mutable -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -446,8 +457,9 @@ namespace
 							{ "error", "unrecognized setting key(s); nothing applied" },
 							{ "shortName", shortName },
 							{ "unknownKeys", unknown },
-							{ "hint", "keys must match the shape from feature(action='get'); nested groups such as ShadowSettings must be nested, not flattened" }
+							{ "hint", "keys must match the shape of feature(action='get')'s settings; nested groups such as ShadowSettings must be nested, not flattened" }
 						};
+					globals::state->CheckFeatureSettingsChanged(feature);
 					logger::info("DevBenchBridge: feature(set, {}) applied", shortName);
 					return json{ { "action", "set" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
@@ -461,7 +473,7 @@ namespace
 			const std::string settingKey = a_args.value("key", std::string{});
 			if (!settingPath.empty() && settingKey.empty())
 				return json{ { "error", "path requires key" }, { "shortName", shortName }, { "path", settingPath } };
-			return RunOnMainThread([shortName, settingPath, settingKey]() -> json {
+			return RunOnRenderThread([shortName, settingPath, settingKey]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -471,10 +483,12 @@ namespace
 						const auto* setting = SceneSettingsCatalog::FindSetting(shortName, settingPath, settingKey);
 						if (!setting || !Util::Settings::ResetSettingToDefault(*feature, *setting))
 							return json{ { "error", "setting not found or has no default" }, { "shortName", shortName }, { "path", settingPath }, { "key", settingKey } };
+						globals::state->CheckFeatureSettingsChanged(feature);
 						logger::info("DevBenchBridge: feature(reset, {}, {}/{}) applied", shortName, settingPath, settingKey);
 						return json{ { "action", "reset" }, { "shortName", shortName }, { "key", settingKey }, { "applied", true } };
 					}
 					feature->RestoreDefaultSettings();
+					globals::state->CheckFeatureSettingsChanged(feature);
 					logger::info("DevBenchBridge: feature(reset, {}) applied", shortName);
 					return json{ { "action", "reset" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
@@ -528,7 +542,7 @@ namespace
 	}
 
 	// Called once from Install(): registers the two universal queries above for every known
-	// feature, then lets each feature register its own commands/queries via the virtual.
+	// feature; features register their own commands/queries at kPostPostLoad.
 	void RegisterDevBenchUx()
 	{
 		auto& registry = Util::DevBenchUx::Registry::GetSingleton();
@@ -539,7 +553,6 @@ namespace
 			registry.RegisterQuery(f->GetShortName(), "profilePreviewText",
 				"The tooltip text ApplyPerformanceProfile(profile) would show for this feature's profile button. Params: profile (performance|balanced|quality).",
 				&QueryGetProfilePreviewText);
-			f->RegisterUxActions();
 		}
 	}
 
@@ -571,8 +584,7 @@ namespace
 				return json{ { "error", "unknown or missing shortName" }, { "shortName", shortName } };
 			const uint frame = EnqueuedFrame();
 			const auto fn = entry->fn;
-			const auto executionThread = entry->executionThread;
-			const bool queued = QueueOnThread([target, fn, actionArgs, shortName, name]() {
+			const bool queued = QueueOnRenderThread([target, fn, actionArgs, shortName, name]() {
 				try {
 					fn(target, actionArgs);
 					logger::info("DevBenchBridge: menu(invokeCommand, {}.{}) ran", shortName, name);
@@ -581,10 +593,9 @@ namespace
 				} catch (...) {
 					logger::error("DevBenchBridge: menu(invokeCommand, {}.{}) threw (unknown)", shortName, name);
 				}
-			},
-				executionThread);
+			});
 			if (!queued)
-				return UnavailableTaskQueue(executionThread);
+				return UnavailableRenderQueue();
 			return json{ { "action", "invokeCommand" }, { "shortName", shortName }, { "name", name }, { "queued", true }, { "enqueued_at_frame", frame } };
 		}
 
@@ -595,12 +606,11 @@ namespace
 			Feature* target = Feature::FindRegisteredFeatureByShortName(shortName);
 			if (!target)
 				return json{ { "error", "unknown or missing shortName" }, { "shortName", shortName } };
-			// Copy request data before handing it to the registered state owner's queue.
+			// Copy request data before handing it to the render queue.
 			const auto fn = entry->fn;
-			return RunOnThread([target, fn, actionArgs]() {
+			return RunOnRenderThread([target, fn, actionArgs]() {
 				return fn(target, actionArgs);
-			},
-				entry->executionThread);
+			});
 		}
 
 		return json{ { "error", "unknown action (listCommands|listQueries|invokeCommand|invokeQuery)" }, { "action", action } };
@@ -665,14 +675,21 @@ namespace
 		if (!cache)
 			return json{ { "error", "shader cache unavailable" } };
 		const auto rollback = cache->GetRollbackState();
+		// A changed total means matrix work began while standalonePending was read, so idle can't be claimed.
+		const uint64_t totalBefore = cache->GetTotalTasks();
+		const bool compiling = cache->IsCompiling();
+		const uint32_t standalonePending = cache->GetStandalonePending();
+		const uint64_t totalTasks = cache->GetTotalTasks();
 		return json{
-			{ "compiling", cache->IsCompiling() },
+			{ "compiling", compiling || totalTasks != totalBefore },
+			{ "standalonePending", standalonePending },
 			{ "completedTasks", cache->GetCompletedTasks() },
-			{ "totalTasks", cache->GetTotalTasks() },
+			{ "totalTasks", totalTasks },
 			{ "failedTasks", cache->GetFailedTasks() },
 			{ "currentFailedCount", cache->GetCurrentFailedCount() },
 			{ "recentFailures", RecentFailuresToJson(cache->GetRecentCompileFailures()) },
 			{ "diskHitTasks", cache->GetDiskHitTasks() },
+			{ "precompiledHitTasks", cache->GetPrecompiledHitTasks() },
 			{ "digestHitTasks", cache->GetDigestHitTasks() },
 			{ "contentStoreHitTasks", cache->GetContentStoreHitTasks() },
 			{ "contentDedupeTasks", cache->GetContentDedupeTasks() },
@@ -713,12 +730,11 @@ namespace
 		};
 	}
 
-	// FeatureIssues' backing vector is main-thread-owned (populated at boot and by the
-	// in-menu refresh action) with no lock of its own -- marshal onto the main thread
-	// like every other main-thread-state read in this file, rather than racing it.
+	// FeatureIssues' backing vector is render-thread-owned (populated at boot and by the
+	// in-menu refresh action) and GetFeatureIssues returns it unlocked.
 	json BuildInspectFeatureIssuesResult(const json&)
 	{
-		return RunOnMainThread([]() -> json {
+		return RunOnRenderThread([]() -> json {
 			json issues = json::array();
 			for (const auto& issue : FeatureIssues::GetFeatureIssues())
 				issues.push_back(FeatureIssueToJson(issue));
@@ -878,6 +894,11 @@ namespace
 							{ "splitAccumAllTotal", snap.splitAccumByMode[0] },
 							{ "splitAccumStaticOnlyTotal", snap.splitAccumByMode[1] },
 							{ "splitAccumDynamicOnlyTotal", snap.splitAccumByMode[2] },
+							{ "moverWalksTotal", snap.moverWalkByOutcome[0] },
+							{ "moverWalkStaleListTotal", snap.moverWalkByOutcome[1] },
+							{ "moverWalkUnrootedTotal", snap.moverWalkByOutcome[2] },
+							{ "moverWalkSceneChangedTotal", snap.moverWalkByOutcome[3] },
+							{ "moverWalkNoRootsTotal", snap.moverWalkByOutcome[4] },
 							{ "splitLatchMismatchTotal", snap.splitLatchMismatchTotal },
 							{ "splitLatchWindowTotal", snap.splitLatchWindowTotal },
 							{ "splitLatchRetryTotal", snap.splitLatchRetryTotal },
@@ -962,7 +983,7 @@ namespace
 		RunHandler("inspect llfshadows", &BuildInspectShadowsResult, a_argsJson, a_sink, a_write);
 	}
 
-	// Marshaled to the main thread: GetResults() returns a live reference the
+	// Marshaled to the render thread: GetResults() returns a live reference the
 	// render thread clears+rebuilds every frame, and TimerResult's history
 	// pointers dangle across a knownTimers reallocation -- nothing from it
 	// may be read or retained off that thread.
@@ -971,7 +992,7 @@ namespace
 		auto* profiler = globals::profiler;
 		if (!profiler)
 			return json{ { "error", "profiler unavailable" } };
-		return RunOnThread([profiler]() -> json {
+		return RunOnRenderThread([profiler]() -> json {
 			// Calling this tool is itself a capture request, the same as any
 			// visible consumer (the Profiling menu, a feature panel).
 			profiler->RequestCapture();
@@ -1028,8 +1049,7 @@ namespace
 				{ "maxTimers", Profiler::kMaxTimers },
 				{ "timers", timers },
 			};
-		},
-			Util::DevBenchUx::ExecutionThread::Render);
+		});
 	}
 
 	void InspectProfilerHandler(void*, const char* a_argsJson, void* a_sink, DevBenchAPI::WriteFn a_write)
@@ -1045,35 +1065,36 @@ namespace
 		auto* cache = globals::shaderCache;
 		if (!cache)
 			return json{ { "error", "shader cache unavailable" } };
-		auto* task = SKSE::GetTaskInterface();
-		if (!task)
-			return json{ { "error", "SKSE task interface unavailable" } };
 		const uint frame = EnqueuedFrame();
 
-		// Mutating cache ops touch the live ShaderCache (and, for deleteDisk, the filesystem)
-		// - marshal to the owning thread. Recompiles are observable via inspect(kind=shadercache)
+		// Cache ops must run on the render thread: overlapping Clear() calls double-release shaders.
+		// Recompiles are observable via inspect(kind=shadercache)
 		// + the openshaders.shaderRecompiled event. NOTE clear vs deleteDisk: clear only drops
 		// the in-memory maps, so with the disk cache enabled shaders reload from Data/ShaderCache
 		// rather than recompiling — only deleteDisk guarantees a cold recompile.
 		if (action == "clear") {
-			task->AddTask([cache]() { cache->Clear(); });
+			if (!QueueOnRenderThread([cache]() { cache->Clear(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "clear" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "in-memory cache dropped; shaders reload from the disk cache if present, else recompile (use deleteDisk to force a cold recompile)" } };
 		}
 		if (action == "deleteDisk") {
 			// Delete on disk AND drop the in-memory cache — otherwise existing variants keep
 			// serving from memory and the promised full recompile never happens (mirrors
 			// PerformClearShaderCache and the ShaderCache invalidation path).
-			task->AddTask([cache]() {
+			const auto deleteAndClear = [cache]() {
 				cache->DeleteDiskCache();
 				cache->Clear();
-			});
-			return json{ { "action", "deleteDisk" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "on-disk + in-memory shader cache cleared; a full recompile follows (cold-compile benchmark)" } };
+			};
+			if (!QueueOnRenderThread(deleteAndClear))
+				return UnavailableRenderQueue();
+			return json{ { "action", "deleteDisk" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "writable and in-memory caches cleared; precompiled pack bypassed until restart for a cold recompile" } };
 		}
 		if (action == "activeOnly") {
 			// Mirrors the in-game "smart clear" button's ActiveOnly scope: only evicts
 			// shaders actually on screen across two capture windows, exposed here so that
 			// scope (CompilationSet::Forget's re-arm path) is exercisable without the UI.
-			task->AddTask([cache]() { cache->BeginActiveShaderCapture(); });
+			if (!QueueOnRenderThread([cache]() { cache->BeginActiveShaderCapture(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "activeOnly" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "scoped (smart) clear started; captures on-screen shaders over two windows, then evicts+recompiles just those (see inspect(kind=shadercache) and openshaders.shaderRecompiled)" } };
 		}
 		if (action == "backgroundCompile") {
@@ -1091,19 +1112,21 @@ namespace
 		if (action == "acceptRebuild") {
 			// Mirrors the in-game held-cache prompt's "rebuild" button (HomePageRenderer.cpp):
 			// discards the held cache's stale-feature blobs and rebuilds for the current setup.
-			task->AddTask([cache]() { cache->AcceptCacheRebuild(); });
+			if (!QueueOnRenderThread([cache]() { cache->AcceptCacheRebuild(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "acceptRebuild" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "accepted the feature-set change; disk cache rebuilding for the current setup, see inspect(kind=shadercache)" } };
 		}
 		if (action == "restorePrevious") {
 			// Mirrors the in-game held-cache prompt's "restore previous" button; cancels an
 			// in-progress compile if one is running. Only takes effect after a restart.
-			if (!QueueOnThread([cache]() { cache->RestorePreviousDiskCache(); }, Util::DevBenchUx::ExecutionThread::Render))
-				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			if (!QueueOnRenderThread([cache]() { cache->RestorePreviousDiskCache(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "restorePrevious" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "cancels any in-progress compile and needs a compatible previous cache; check OpenShaders.log or inspect(kind=shadercache).featureSetRevertPending for the outcome, then restart to load it" } };
 		}
 		if (action == "discardPrevious") {
 			// Mirrors the in-game "keep current cache" button: drops the rollback cache so the mismatch notice clears.
-			task->AddTask([cache]() { cache->DiscardPreviousDiskCache(); });
+			if (!QueueOnRenderThread([cache]() { cache->DiscardPreviousDiskCache(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "discardPrevious" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "refused while a feature-set change awaits commit or a restore is pending; check inspect(kind=shadercache).featureSetChanged and OpenShaders.log for the outcome" } };
 		}
 		if (action == "exportTrace") {
@@ -1164,13 +1187,13 @@ namespace
 		if (!profiler)
 			return json{ { "error", "profiler unavailable" } };
 		if (action == "enable") {
-			return RunOnMainThread([profiler]() -> json {
+			return RunOnRenderThread([profiler]() -> json {
 				profiler->SetUserEnabled(true);
 				return json{ { "action", "enable" }, { "enabled", true } };
 			});
 		}
 		if (action == "disable") {
-			return RunOnMainThread([profiler]() -> json {
+			return RunOnRenderThread([profiler]() -> json {
 				profiler->SetUserEnabled(false);
 				return json{ { "action", "disable" }, { "enabled", false } };
 			});
@@ -1205,10 +1228,10 @@ namespace
 			uint32_t frameCount = 1;
 			if (a_args.contains("frames") && a_args["frames"].is_number())
 				frameCount = static_cast<uint32_t>(std::clamp(a_args["frames"].get<int>(), 1, 120));
-			// All on the main thread: Feature::loaded is mutated by queued toggle tasks there,
+			// All on the render thread: Feature::loaded is mutated by queued toggle tasks there,
 			// and TriggerCapture invalidates RenderDoc's non-atomic capture-list cache the
 			// UI/render thread reads.
-			return RunOnMainThread([frameCount, frame]() -> json {
+			return RunOnRenderThread([frameCount, frame]() -> json {
 				auto* renderDoc = &globals::features::renderDoc;
 				if (!globals::features::developerTools.loaded)
 					return json{ { "error", "Developer Tools feature is not loaded" }, { "hint", "openshaders.feature(action='list') shows DeveloperTools.loaded" } };
@@ -1223,8 +1246,8 @@ namespace
 		}
 
 		if (kind == "screenshot") {
-			// loaded read on the main thread (toggle tasks mutate it); the request flag is atomic.
-			return RunOnMainThread([frame]() -> json {
+			// loaded read on the render thread (toggle tasks mutate it); the request flag is atomic.
+			return RunOnRenderThread([frame]() -> json {
 				auto* shot = &globals::features::screenshotFeature;
 				if (!shot->loaded)
 					return json{ { "error", "Screenshot feature is not loaded" } };
@@ -1350,7 +1373,7 @@ namespace
 	 *
 	 * Captures run over the next frames on the render thread, so `capture` only queues one and returns its id; poll
 	 * `result` (or wait for the openshaders.nvperf.completed event) for its counters. No call here touches the
-	 * immediate context, so none marshals to the main thread.
+	 * immediate context, so none marshals to the render thread.
 	 */
 	json BuildNvPerfResult(const json& a_args)
 	{
@@ -1465,7 +1488,7 @@ namespace
 				dvb->EmitEvent(a_topic, text.c_str());
 		};
 		const uint frame = EnqueuedFrame();
-		return RunOnMainThread([request = std::move(request), emit, frame]() mutable -> json {
+		return RunOnRenderThread([request = std::move(request), emit, frame]() mutable -> json {
 			auto* shot = &globals::features::screenshotFeature;
 			if (!shot->loaded)
 				return json{ { "error", "Screenshot feature is not loaded" } };
@@ -1484,7 +1507,7 @@ namespace
 	json BuildBurstStatusResult(const json& a_args)
 	{
 		const auto runId = a_args.value("runId", uint64_t{ 0 });
-		return RunOnMainThread([runId]() -> json {
+		return RunOnRenderThread([runId]() -> json {
 			const auto status = globals::features::screenshotFeature.GetBurstStatus(runId);
 			if (!status)
 				return json{ { "error", "no such burst" } };
@@ -1533,7 +1556,7 @@ namespace
 				dvb->EmitEvent("capture.ready", text.c_str());
 		};
 		const uint frame = EnqueuedFrame();
-		return RunOnMainThread([request = std::move(request), frame]() mutable -> json {
+		return RunOnRenderThread([request = std::move(request), frame]() mutable -> json {
 			auto* shot = &globals::features::screenshotFeature;
 			if (!shot->loaded)
 				return json{ { "error", "Screenshot feature is not loaded" } };
@@ -1554,7 +1577,7 @@ namespace
 		try {
 			const auto request = json::parse(args ? args : "{}");
 			auto* host = static_cast<DevBenchAPI::IDevBenchInterface001*>(context);
-			result = RunOnMainThread([request, host] {
+			result = RunOnRenderThread([request, host] {
 				return globals::features::screenshotFeature.HandleReferenceCapture(request, [host](const json& completion) {
 					const auto text = DumpForDevBench(completion);
 					host->EmitEvent("capture.ready", text.c_str());
@@ -1613,7 +1636,7 @@ namespace
 	 * @brief Builds the response of the openshaders.frames tool.
 	 *
 	 * Start and stop take effect at the next Present on the render thread; nothing here touches game state, so none
-	 * marshals to the main thread.
+	 * marshals to the render thread.
 	 */
 	json BuildFramesResult(const json& a_args)
 	{
@@ -1653,7 +1676,7 @@ namespace
 		if (!state)
 			return json{ { "error", "State singleton unavailable" } };
 		if (!globals::menu)
-			return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			return UnavailableRenderQueue();
 		const uint frame = EnqueuedFrame();
 
 		// State::Save/Load read and write the on-disk USER config and touch every feature's
@@ -1690,33 +1713,32 @@ namespace
 		if (action == "status") {
 			const auto shortName = a_args.value("shortName", std::string{});
 			const bool currentTab = a_args.value("currentTab", false);
-			return RunOnThread([state, shortName, currentTab]() -> json {
+			return RunOnRenderThread([state, shortName, currentTab]() -> json {
 				auto* feature = shortName.empty() ? nullptr : Feature::FindFeatureByShortName(shortName);
 				if (!shortName.empty() && !feature)
 					return json{ { "error", "feature not found" }, { "shortName", shortName } };
-				const auto keys = feature && currentTab && feature->HasScopedDefaultSettings() ? feature->GetCurrentPageSettingKeys() : std::vector<std::string>{};
+				const auto status = state->GetSettingsStatus(feature, currentTab);
 				json records = json::array();
 				EditorWindow::GetSingleton()->ForEachWidget([&](Widget& widget) {
 					if (widget.HasUnsavedChanges())
 						records.push_back({ { "name", widget.GetEditorID() }, { "type", widget.GetWidgetTypeName() } });
 				});
-				return json{ { "canRestoreSaved", state->HasSavedSettings(feature, currentTab) },
-					{ "canReapplyBaseSettings", BaselineManager::GetSingleton()->HasSettings(shortName, keys) },
+				return json{ { "canRestoreSaved", status.restoreSaved }, { "canRestoreDefaults", status.restoreDefaults },
+					{ "canReapplyBaseSettings", status.applyPreset }, { "hasUserEdits", status.user }, { "hasPresetSettings", status.preset },
 					{ "canUndo", globals::menu->CanUndo() }, { "canRedo", globals::menu->CanRedo() },
 					{ "unsavedSettings", state->HasUnsavedChanges() }, { "settingsChanges", state->GetUnsavedSettingsChanges() },
 					{ "unsavedRecords", records }, { "unsavedSceneSettings", SceneSettingsManager::GetSingleton()->HasUnsavedChanges() } };
-			},
-				Util::DevBenchUx::ExecutionThread::Render);
+			});
 		}
 		if (action == "reapplyBaseSettings") {
-			return RunOnThread([state]() -> json { return { { "applied", state->ReapplyBaseSettings() } }; }, Util::DevBenchUx::ExecutionThread::Render);
+			return RunOnRenderThread([state]() -> json { return { { "applied", state->ReapplyBaseSettings() } }; });
 		}
 		if (action == "loadFeature") {
 			const auto featureName = a_args.find("shortName");
 			if (featureName == a_args.end() || !featureName->is_string() || featureName->get_ref<const std::string&>().empty())
 				return json{ { "error", "missing required nonempty string parameter 'shortName'" }, { "action", action } };
 			const auto shortName = featureName->get<std::string>();
-			return RunOnThread([state, shortName]() -> json {
+			return RunOnRenderThread([state, shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -1728,8 +1750,7 @@ namespace
 					return json{ { "error", "could not restore saved feature settings; check OpenShaders.log" }, { "shortName", shortName } };
 				logger::info("DevBenchBridge: settings(loadFeature, {}) applied", shortName);
 				return json{ { "action", "loadFeature" }, { "shortName", shortName }, { "applied", true } };
-			},
-				Util::DevBenchUx::ExecutionThread::Render);
+			});
 		}
 		if (action == "reset") {
 			// Restore every feature to its defaults, then persist.
@@ -1836,7 +1857,7 @@ namespace
 			Menu::GetSingleton()->RequestTab(tab);
 
 		// SetVisible touches the ImGui context and the IsEnabled flag the render thread owns, so
-		// it can't run on this listener thread (nor on the SKSE main thread). Enqueue an atomic
+		// it can't run on this listener thread (nor in an SKSE task). Enqueue an atomic
 		// request the render loop consumes next frame, mirroring the ToggleKey path.
 		Menu::GetSingleton()->RequestVisibility(req);
 		if (sidebarVisibility != a_args.end())
@@ -1925,12 +1946,16 @@ namespace
 				 return json{ { "staged", true } }; } },
 			{ "GetVRUpscalingApplyBlockReasons", [](auto* i, const json&) { return json{ { "result", i->GetVRUpscalingApplyBlockReasons() } }; } },
 			{ "IsVRUpscalingProfileApplyAllowed", [](auto* i, const json&) { return json{ { "result", i->IsVRUpscalingProfileApplyAllowed() } }; } },
+			{ "GetVRUpscalingTransitionProfileDecision", [](auto* i, const json& p) {
+				 const auto decision = i->GetVRUpscalingTransitionProfileDecision(static_cast<UpscaleMethod>(p.at("method").get<uint32_t>()), p.at("renderScaleModeEnabled").get<bool>(), static_cast<UpscalePreset>(p.at("preset").get<uint32_t>()), static_cast<DLSSProfile>(p.at("profile").get<uint32_t>()));
+				 return json{ { "result", static_cast<uint32_t>(decision) } };
+			 } },
 			{ "SampleWind", [](auto* i, const json& p) {
 				 const CSPluginAPI::WindVector position{
 					 p.value("x", 0.0f), p.value("y", 0.0f), p.value("z", 0.0f)
 				 };
 				 CSPluginAPI::WindSample sample;
-				 if (!i->SampleWind(&position, &sample, 1))
+				 if (!static_cast<CSPluginAPI::CSInterface001*>(i)->SampleWind(&position, &sample, 1))
 					 return json{ { "available", false } };
 				 return WindSampleToJson(sample);
 			 } },
@@ -1939,7 +1964,7 @@ namespace
 					 p.value("x", 0.0f), p.value("y", 0.0f), p.value("z", 0.0f)
 				 };
 				 CSPluginAPI::WindSampleWithHavokExclusion sample;
-				 if (!i->SampleWindExcludingHavokImpulses(&position, &sample, 1))
+				 if (!static_cast<CSPluginAPI::detail::LegacyWindInterface*>(i)->SampleWindExcludingHavokImpulses(&position, &sample, 1))
 					 return json{ { "available", false } };
 				 json result = WindSampleToJson(sample.wind);
 				 result["windExcludingHavokImpulses"] = WindVectorToJson(sample.windExcludingHavokImpulses);
@@ -1969,6 +1994,56 @@ namespace
 		RunHandler("openshaders.pluginapi", &BuildPluginApiResult, a_argsJson, a_sink, a_write);
 	}
 
+	constexpr std::array kActionResultNames{ "ok", "pending", "unknownId", "unavailable", "queueFull", "invalidArgs", "expired", "failed" };
+	constexpr std::array kActionStateNames{ "unavailable", "inactive", "active" };
+
+	template <std::size_t N>
+	const char* EnumName(const std::array<const char*, N>& a_names, uint32_t a_value)
+	{
+		return a_value < N ? a_names[a_value] : "unknown";
+	}
+
+	json BuildOsActionsResult(const json& a_args)
+	{
+		auto* osapi = static_cast<OSPluginAPI::IOSInterface001*>(OSPluginAPI::GetApi(OSPluginAPI::OSInterfaceRevision001));
+		auto* service = osapi ? static_cast<OSPluginAPI::IOSActionsService001*>(osapi->GetService(OSPluginAPI::ActionsServiceName, OSPluginAPI::ActionsServiceRevision001)) : nullptr;
+		if (!service)
+			return json{ { "error", "os.actions unavailable" } };
+		const auto result = [](OSPluginAPI::ActionResult a_result) { return EnumName(kActionResultNames, static_cast<uint32_t>(a_result)); };
+		const std::string method = a_args.value("method", std::string{});
+		const std::string id = a_args.value("id", std::string{});
+
+		if (method == "list") {
+			json actions = json::array();
+			for (uint32_t i = 0; const char* actionId = service->GetActionId(i); ++i)
+				actions.push_back({ { "id", actionId }, { "state", EnumName(kActionStateNames, static_cast<uint32_t>(service->GetActionState(actionId))) } });
+			json hotkeys = json::array();
+			for (uint32_t i = 0; const char* hotkeyId = service->GetHotkeyId(i); ++i)
+				hotkeys.push_back({ { "id", hotkeyId }, { "enabled", service->IsHotkeyEnabled(hotkeyId) } });
+			return json{ { "generation", service->GetStateGeneration() }, { "actions", std::move(actions) }, { "hotkeys", std::move(hotkeys) } };
+		}
+		if (method == "request") {
+			uint64_t ticket = 0;
+			const auto outcome = service->RequestActionActive(id.c_str(), a_args.value("active", true), &ticket);
+			json out{ { "result", result(outcome) }, { "id", id } };
+			if (outcome == OSPluginAPI::ActionResult::kPending)
+				out["ticket"] = ticket;
+			return out;
+		}
+		if (method == "poll")
+			return json{ { "result", result(service->PollRequest(a_args.value("ticket", uint64_t{ 0 }))) } };
+		if (method == "setHotkey") {
+			const std::string plugin = a_args.value("plugin", std::string{ "devbench" });
+			return json{ { "result", result(service->SetHotkeyEnabled(plugin.c_str(), id.c_str(), a_args.value("enabled", true))) }, { "enabled", service->IsHotkeyEnabled(id.c_str()) } };
+		}
+		return json{ { "error", "unknown method (list|request|poll|setHotkey)" }, { "method", method } };
+	}
+
+	void OsActionsHandler(void*, const char* a_argsJson, void* a_sink, DevBenchAPI::WriteFn a_write)
+	{
+		RunHandler("openshaders.osactions", &BuildOsActionsResult, a_argsJson, a_sink, a_write);
+	}
+
 	/** @brief Every known dev flag and its value, as {"flags": {name: value}}. */
 	json DevFlagsJson()
 	{
@@ -1981,7 +2056,7 @@ namespace
 	/**
 	 * @brief Builds the response of the openshaders.devflags tool.
 	 *
-	 * Flags are atomics read on any thread, so nothing marshals to the main thread.
+	 * Flags are atomics read on any thread, so nothing marshals to the render thread.
 	 */
 	json BuildDevFlagsResult(const json& a_args)
 	{
@@ -2014,7 +2089,9 @@ namespace
 
 namespace
 {
-	/** @brief Reads the renderer state the notices are derived from. Game thread only: it walks feature settings. */
+	std::atomic<DevBenchAPI::IDevBenchInterface001*> noticeHost{ nullptr };
+
+	/** @brief Samples notice conditions alongside the renderer's other restart indicators. */
 	Util::DevBenchNotices::Conditions GatherNoticeConditions()
 	{
 		Util::DevBenchNotices::Conditions conditions;
@@ -2024,49 +2101,37 @@ namespace
 			const auto rollback = cache->GetRollbackState();
 			conditions.cacheAwaitingDecision = rollback.diskCacheHeld || rollback.featureSetChanged || rollback.featureSetRevertPending;
 		}
-		for (const auto& issue : FeatureIssues::GetFeatureIssues()) {
-			if (issue.IsObsolete() || issue.IsVersionMismatch() || issue.IsUnknown())
-				conditions.rejectedFeatures.push_back(issue.displayName.empty() ? issue.shortName : issue.displayName);
-		}
+		conditions.rejectedFeatures = FeatureIssues::GetRejectedFeatureNames();
+		State::SettingsLayerGuard settingsLayerGuard;
 		for (auto* feature : Feature::GetFeatureList()) {
 			if (feature->loaded && feature->HasAnyPendingRestart())
 				conditions.restartPendingFeatures.push_back(feature->GetDisplayName());
 		}
 		return conditions;
 	}
-
-	/** @brief Keeps devbench's notice board in step with the renderer once a second; needs devbench 1.34.0+. */
-	void StartNoticeWatcher(DevBenchAPI::IDevBenchInterface001* a_dvb)
-	{
-		constexpr unsigned int kNoticeBuild = 13400;
-		if (a_dvb->GetBuildNumber() < kNoticeBuild) {
-			logger::info("DevBenchBridge: devbench build {} < {}; agent notices need 1.34.0", a_dvb->GetBuildNumber(), kNoticeBuild);
-			return;
-		}
-
-		// Detached because joining at DLL unload under the loader lock could deadlock; it only paces, the reads run on the game thread.
-		std::thread([a_dvb, reconciler = std::make_shared<Util::DevBenchNotices::Reconciler>(), inFlight = std::make_shared<std::atomic<bool>>(false)] {
-			for (;;) {
-				std::this_thread::sleep_for(std::chrono::seconds(1));
-				auto* task = SKSE::GetTaskInterface();
-				if (!task || inFlight->exchange(true))
-					continue;
-				task->AddTask([a_dvb, reconciler, inFlight] {
-					State::SettingsLayerGuard settingsLayerGuard;
-					const auto delta = reconciler->Update(Util::DevBenchNotices::Evaluate(GatherNoticeConditions()));
-					for (const auto& key : delta.clear)
-						a_dvb->ClearNotice(key.c_str());
-					for (const auto& notice : delta.post)
-						a_dvb->PostNotice(notice.key.c_str(), "openshaders", Util::DevBenchNotices::SeverityName(notice.severity), notice.text.c_str(), 0);
-					inFlight->store(false);
-				});
-			}
-		}).detach();
-	}
 }
 
 namespace DevBenchBridge
 {
+	void UpdateNotices()
+	{
+		auto* host = noticeHost.load(std::memory_order_acquire);
+		if (!host)
+			return;
+		static std::chrono::steady_clock::time_point nextCheck;
+		const auto now = std::chrono::steady_clock::now();
+		if (now < nextCheck)
+			return;
+		nextCheck = now + std::chrono::seconds(1);
+		const auto conditions = GatherNoticeConditions();
+		static Util::DevBenchNotices::Reconciler reconciler;
+		const auto delta = reconciler.Update(Util::DevBenchNotices::Evaluate(conditions));
+		for (const auto& key : delta.clear)
+			host->ClearNotice(key.c_str());
+		for (const auto& notice : delta.post)
+			host->PostNotice(notice.key.c_str(), "openshaders", Util::DevBenchNotices::SeverityName(notice.severity), notice.text.c_str(), 0);
+	}
+
 	void Install()
 	{
 		auto* dvb = DevBenchAPI::GetDevBenchInterface001();
@@ -2109,6 +2174,8 @@ namespace DevBenchBridge
 
 		dvb->RegisterTool("openshaders.pluginapi", BrandedDescription(ToolSpecs::kPluginApiTool), &PluginApiHandler, nullptr);
 
+		dvb->RegisterTool("openshaders.osactions", BrandedDescription(ToolSpecs::kOsActionsTool), &OsActionsHandler, nullptr);
+
 		// devbench 1.5.0+ generalized tool extensions: route the CS settings menu and the
 		// non-feature reads UNDER the base `menu` / `inspect` tools (menu invoke name=…,
 		// inspect kind=…) instead of as top-level tools, keeping the agent-facing surface
@@ -2142,7 +2209,11 @@ namespace DevBenchBridge
 			R"({"description":"Named runtime booleans guarding temporary candidate code paths (DEV_FLAG(\"tmp::name\") in C++), for screening a change on and off in one launch. Flags read false until set and reset at every launch. Action-dispatched. set: params flags (object of name -> boolean; all validated before any is applied). list (default): every flag a call site has read or set. reset: every flag false. All return {flags:{name:bool}}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["set","list","reset"]},"flags":{"type":"object","additionalProperties":{"type":"boolean"}}}}})";
 		dvb->RegisterTool("openshaders.devflags", devflagsDesc, &DevFlagsToolHandler, nullptr);
 
-		StartNoticeWatcher(dvb);
+		constexpr unsigned int kNoticeBuild = 13400;
+		if (dvb->GetBuildNumber() >= kNoticeBuild)
+			noticeHost.store(dvb, std::memory_order_release);
+		else
+			logger::info("DevBenchBridge: devbench build {} < {}; agent notices need 1.34.0", dvb->GetBuildNumber(), kNoticeBuild);
 	}
 
 	std::optional<Request> GetLastRequest()
@@ -2157,6 +2228,7 @@ namespace DevBenchBridge
 namespace DevBenchBridge
 {
 	void Install() {}  // inert until built with DEVBENCH_BRIDGE_ENABLED
+	void UpdateNotices() {}
 
 	std::optional<Request> GetLastRequest() { return std::nullopt; }
 }

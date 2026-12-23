@@ -9,17 +9,17 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/FoliageLighting.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/HairSpecular.h"
-#include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/LODBlending.h"
-#include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
@@ -31,9 +31,11 @@
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
 #include "Features/VanillaFresnel.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/WetnessEffects.h"
 #include "Features/Wind/Wind.h"
 #include "TruePBR.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/Game.h"
 
 template <class... Ts>
@@ -63,7 +65,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::extendedMaterials.settings,
 		globals::features::dynamicCubemaps.settings,
 		globals::features::terrainShadows.GetCommonBufferData(),
-		globals::features::lightLimitFix.GetCommonBufferData(),
+		ClusteredLighting::GetActiveFrameData(),
 		globals::features::wetnessEffects.GetCommonBufferData(),
 		globals::features::skylighting.GetCommonBufferData(a_inWorld),
 		globals::features::cloudShadows.GetCommonBufferData(),
@@ -77,14 +79,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::csUtility.GetCommonBufferData(),
 		globals::features::wind.GetCommonBufferData(),
 		globals::features::linearLighting.GetCommonBufferData(),
-#if defined(ENABLE_EFFECTS11)
 		globals::features::effects11.GetCommonBufferData(),
-#else
-		// Effects11::PerFrame keeps this cbuffer slot's size/offset stable across the
-		// ENABLE_EFFECTS11 build gate; the type is declared unconditionally in
-		// Effects11.h even though the feature instance only exists when the gate is on.
-		Effects11::PerFrame{},
-#endif
 		globals::features::terrainBlending.settings,
 		globals::features::exponentialHeightFog.GetCommonBufferData(),
 		globals::features::truePBR.settings,
@@ -94,8 +89,10 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		Bloom::GetCommonBufferData(bloomSettings),
 		globals::features::postProcessing.GetCommonBufferData(),
 		globals::features::grassCollision.GetCommonBufferData(),
-		globals::features::horizonFix.GetCommonBufferData(),
+		globals::features::extendedHorizon.GetCommonBufferData(),
+		globals::features::physicalSky.cbData,
 		globals::features::rainRefraction.GetCommonBufferData(),
+		globals::features::viewAtmosphere.settings,
 		globals::features::proceduralAurora.GetCommonBufferData(),
 		globals::features::snowCover.GetCommonBufferData(a_inWorld));
 }

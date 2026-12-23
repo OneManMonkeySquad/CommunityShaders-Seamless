@@ -1,5 +1,6 @@
 #include "SceneSettingsManager.h"
 
+#include "Presets/PresetContent.h"
 #include "SaveManager.h"
 #include "SceneSettingsInternal.h"
 #include "Utils/FileSystem.h"
@@ -23,6 +24,10 @@ static json EntryToJson(const SceneSettingsManager::SettingEntry& entry)
 	item["value"] = entry.value;
 	item["originalValue"] = entry.originalValue;
 	item["paused"] = entry.paused;
+	if (entry.neutralSetting)
+		item["neutralizeSource"] = true;
+	else
+		item.erase("neutralizeSource");
 	// Only our own status is ours to erase: an unrecognised one belongs to another implementation
 	// round and rides through on the serialized template.
 	if (entry.deleted)
@@ -40,14 +45,14 @@ static json EntryToJson(const SceneSettingsManager::SettingEntry& entry)
 	return item;
 }
 
-/** @brief Serializes the user entries; transitionOnly keeps just numeric values. */
+/** @brief Serializes the user entries; transitionOnly keeps values with a continuous blend operation. */
 static json UserEntriesToArray(const std::vector<SceneSettingsManager::SettingEntry>& entries, bool transitionOnly = false)
 {
 	json arr = json::array();
 	for (const auto& entry : entries)
 		if (entry.source == SceneSettingsManager::EntrySource::User &&
-			(!transitionOnly || IsNumericValue(entry.value)))
-			arr.push_back(EntryToJson(entry));
+			(!transitionOnly || SceneBlend::IsBlendable(entry.value)))
+			PresetContent::AppendSceneEntry(arr, EntryToJson(entry), entry.serializedTemplate);
 	return arr;
 }
 
@@ -294,7 +299,7 @@ bool SceneSettingsManager::WriteUserSettings(bool savePresetPauses)
 		pausesToWrite = &*toolbarPauses;
 	}
 	if (pausesToWrite)
-		ScenePresetPauses::Write(data, *pausesToWrite);
+		ScenePresetPauses::Write(data, PresetContent::SerializedPauses(*pausesToWrite, ScenePresetPauses::Read(data)));
 	// Unchanged since the last write (or load): nothing to put on disk.
 	const bool unchanged = data == preservedUserSettingsRoot;
 	const bool saved = unchanged || Util::FileHelpers::WriteJsonAtomically(path, data, kOverwriteJsonIndent, "SceneManager.json");
@@ -487,6 +492,8 @@ static bool LoadEntryFromJson(const nlohmann::json& item, SceneSettingsManager::
 		}
 	}
 	entry.settingKey = item["setting"].get<std::string>();
+	if (entry.settingPath.empty() && item.contains("neutralizeSource") && item["neutralizeSource"] == true)
+		entry.neutralSetting = PresetContent::NeutralSetting(entry.featureShortName, entry.settingKey);
 	entry.value = item["value"];
 	entry.originalValue = item.value("originalValue", entry.value);
 	entry.serializedTemplate = item.is_object() ? item : json::object();
@@ -542,13 +549,12 @@ static bool LoadEntryFromJson(const nlohmann::json& item, SceneSettingsManager::
 		return false;
 	}
 
-	// Per-period entries always blend as floats, so they carry the same requirement as float-only scenes.
+	// Per-period entries require a continuous blend operation.
 	const bool requireNumeric = periodic || requireNumericValue;
 	WidenParsedIntegerToFloat(entry.featureShortName, entry.settingPath, entry.settingKey, entry.value);
 	WidenParsedIntegerToFloat(entry.featureShortName, entry.settingPath, entry.settingKey, entry.originalValue);
-	if (requireNumeric && (!IsNumericValue(entry.value) || !IsNumericValue(entry.originalValue) ||
-							  !std::isfinite(entry.value.get<float>()))) {
-		logger::warn("[SceneSettings] {} entry {} is not a finite float setting - skipping",
+	if (requireNumeric && (!SceneBlend::IsBlendable(entry.value) || !SceneBlend::IsBlendable(entry.originalValue))) {
+		logger::warn("[SceneSettings] {} entry {} is not a blendable setting - skipping",
 			typeName, GetSettingLogName(entry.featureShortName, entry.settingPath, entry.settingKey));
 		return false;
 	}
@@ -571,10 +577,30 @@ static bool LoadEntryFromJson(const nlohmann::json& item, SceneSettingsManager::
 	return true;
 }
 
+static auto ResolveUserEntries(const json& entries, PeriodField period, const char* label,
+	std::optional<SceneSettingsManager::SceneType> type, bool numeric, FeatureSettingsCache& cache, auto& unresolved)
+{
+	auto resolved = PresetContent::ResolveSceneEntries(entries, period == PeriodField::Ignored, [&](const json& item) {
+		SceneSettingsManager::SettingEntry entry;
+		return LoadEntryFromJson(item, entry, period, label, type, numeric, &cache); }, [&](const json& item) { unresolved.push_back(item); });
+	std::vector<SceneSettingsManager::SettingEntry> result;
+	for (auto& [item, source] : resolved) {
+		SceneSettingsManager::SettingEntry entry;
+		if (!LoadEntryFromJson(item, entry, period, label, type, numeric, &cache)) {
+			unresolved.push_back(item);
+			continue;
+		}
+		if (source.is_object())
+			entry.serializedTemplate = std::move(source);
+		result.push_back(std::move(entry));
+	}
+	return result;
+}
+
 void SceneSettingsManager::LoadAllUserSettings()
 {
 	auto path = GetUserSettingsFilePath();
-	logger::info("[SceneSettings] Loading user settings from: {}", path.string());
+	logger::info("[SceneSettings] Loading user settings from: {}", Util::PathHelpers::ToUtf8(path));
 	savedPresetPauses.clear();
 	presetPauses.clear();
 	for (auto type : { SceneType::InteriorOnly, SceneType::TimeOfDay })
@@ -596,7 +622,7 @@ void SceneSettingsManager::LoadAllUserSettings()
 		if (ec)
 			logger::error("[SceneSettings] Could not inspect SceneManager.json: {}", ec.message());
 		else
-			logger::info("[SceneSettings] SceneManager.json not found at {}", path.string());
+			logger::info("[SceneSettings] SceneManager.json not found at {}", Util::PathHelpers::ToUtf8(path));
 		return;
 	}
 
@@ -610,7 +636,7 @@ void SceneSettingsManager::LoadAllUserSettings()
 			return;
 		}
 		const json& data = *document;
-		savedPresetPauses = ScenePresetPauses::Read(data);
+		savedPresetPauses = PresetContent::ResolvePauses(ScenePresetPauses::Read(data));
 		presetPauses = savedPresetPauses;
 		FeatureSettingsCache featureSettingsCache;
 
@@ -642,13 +668,10 @@ void SceneSettingsManager::LoadAllUserSettings()
 			auto& vec = GetEntriesMut(sceneType);
 			auto& unresolved = unresolvedUserEntries[sceneType];
 			int loaded = 0;
-			for (const auto& item : *sectionIt) {
-				SettingEntry entry;
-				if (!LoadEntryFromJson(item, entry, periodField, typeName, std::nullopt, false,
-						&featureSettingsCache) ||
-					HasDuplicateEntry(sceneType, entry.featureShortName, entry.settingPath,
+			for (auto& entry : ResolveUserEntries(*sectionIt, periodField, typeName, std::nullopt, false, featureSettingsCache, unresolved)) {
+				if (HasDuplicateEntry(sceneType, entry.featureShortName, entry.settingPath,
 						entry.settingKey, EntrySource::User, entry.period)) {
-					unresolved.push_back(item);
+					unresolved.push_back(std::move(entry.serializedTemplate));
 					continue;
 				}
 				vec.push_back(std::move(entry));
@@ -752,19 +775,13 @@ void SceneSettingsManager::LoadLocationUserSettings(const json& data)
 			preservedConfig["entries"] = json::array();
 			bool hasValidEntry = false;
 
-			for (const auto& item : *entriesIt) {
-				SettingEntry entry;
-				if (!LoadEntryFromJson(item, entry, PeriodField::Optional, "Location", SceneType::Location, false,
-						&featureSettingsCache)) {
-					preservedConfig["entries"].push_back(item);
-					continue;
-				}
+			for (auto& entry : ResolveUserEntries(*entriesIt, PeriodField::Optional, "Location", SceneType::Location, false, featureSettingsCache, preservedConfig["entries"])) {
 				hasValidEntry = true;
 				if (HasLocationEntry(type, canonicalFormKey, entry.featureShortName, entry.settingPath,
 						entry.settingKey, entry.period, EntrySource::User)) {
 					// The canonical section already holds this setting, and it wins.
 					if (!legacySection)
-						preservedConfig["entries"].push_back(item);
+						preservedConfig["entries"].push_back(std::move(entry.serializedTemplate));
 					continue;
 				}
 				config.entries.push_back(std::move(entry));
@@ -841,16 +858,10 @@ void SceneSettingsManager::LoadWeatherUserSettings()
 			preservedWeather["entries"] = json::array();
 
 			int loaded = 0;
-			for (const auto& item : *entriesIt) {
-				SettingEntry entry;
-				if (!LoadEntryFromJson(item, entry, PeriodField::Optional, "Weather", std::nullopt, true,
-						&featureSettingsCache)) {
-					preservedWeather["entries"].push_back(item);
-					continue;
-				}
+			for (auto& entry : ResolveUserEntries(*entriesIt, PeriodField::Optional, "Weather", std::nullopt, true, featureSettingsCache, preservedWeather["entries"])) {
 				if (HasWeatherEntryForPeriod(weatherId, entry.featureShortName, entry.settingPath,
 						entry.settingKey, entry.period, EntrySource::User)) {
-					preservedWeather["entries"].push_back(item);
+					preservedWeather["entries"].push_back(std::move(entry.serializedTemplate));
 					continue;
 				}
 				config.entries.push_back(std::move(entry));

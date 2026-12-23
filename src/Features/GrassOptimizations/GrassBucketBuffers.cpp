@@ -1,5 +1,6 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
+#include "Features/Wind/Wind.h"
 #include "Utils/Game.h"
 
 #include <bit>
@@ -95,8 +96,8 @@ bool GrassOptimizations::UploadCullBucketConstants(ID3D11DeviceContext* ctx)
 		data.geometryVR = data.geometry;
 		data.material = bucket->drawResources.key.material.constants;
 
-		const float canopyHeight = draw.boundCenter[2] > 1.0f ? 2.0f * draw.boundCenter[2] : std::max(draw.boundCenter[2] + draw.modelRadius, 1.0f);
-		float occlusionRadius = draw.modelRadius + std::hypot(draw.boundCenter[0], draw.boundCenter[1], draw.boundCenter[2] - 0.5f * canopyHeight);
+		const float canopyHeight = GrassLighting::GetCanopyHeight(draw.boundCenter[2], draw.modelRadius);
+		float occlusionRadius = draw.modelRadius + std::hypot(draw.boundCenter[0], draw.boundCenter[1], draw.boundCenter[2] - 0.5f * std::abs(canopyHeight));
 
 		for (const auto* lod : bucket->lodMeshes) {
 			if (lod)
@@ -139,7 +140,8 @@ bool GrassOptimizations::UploadCullBucketConstants(ID3D11DeviceContext* ctx)
 		};
 
 		data.cull = cull;
-		cullEntries.push_back({ .cull = cull });
+		const float2 stormTimers = globals::features::wind.GetGrassStormTimers(timeBase, prevTimeBase, draw.wavePeriod);
+		cullEntries.push_back({ .cull = cull, .stormTimer = stormTimers.x, .stormPrevTimer = stormTimers.y });
 		++slot;
 	}
 
@@ -342,34 +344,10 @@ std::unique_ptr<Buffer> GrassBucketStore::CreateStructuredBuffer(uint32_t count,
 	return buffer;
 }
 
-std::unique_ptr<Buffer> GrassBucketStore::CreateRawBuffer(uint64_t bytes, uint32_t bindings, uint32_t misc, const char* name)
-{
-	if (bytes > UINT32_MAX)
-		throw std::length_error("Grass buffer exceeds D3D11 ByteWidth");
-
-	D3D11_BUFFER_DESC desc{};
-	desc.ByteWidth = (UINT)bytes;
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = bindings;
-	desc.MiscFlags = misc | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-
-	auto buffer = std::make_unique<Buffer>(desc, nullptr, name);
-	if (bindings & D3D11_BIND_UNORDERED_ACCESS) {
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
-		uav.Format = DXGI_FORMAT_R32_TYPELESS;
-		uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		uav.Buffer.NumElements = desc.ByteWidth / 4;
-		uav.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-		buffer->CreateUAV(uav);
-	}
-
-	return buffer;
-}
-
 std::unique_ptr<Buffer> GrassBucketStore::CreateInstancePoolBuffer(uint32_t capacity)
 {
 	try {
-		auto buffer = CreateRawBuffer((uint64_t)capacity * kSourceStride, D3D11_BIND_SHADER_RESOURCE, 0, "GrassOptimizations::InstancePool");
+		auto buffer = Util::CreateRawBuffer((uint64_t)capacity * kSourceStride, D3D11_BIND_SHADER_RESOURCE, 0, "GrassOptimizations::InstancePool");
 		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
 		srv.Format = DXGI_FORMAT_R32_TYPELESS;
 		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
@@ -397,21 +375,19 @@ std::unique_ptr<Buffer> GrassBucketStore::CreateGroupPoolBuffer(uint32_t capacit
 bool GrassBucketStore::CreateCullOutput(GrassCullBuffers& buffers, uint32_t capacity)
 {
 	try {
-		buffers.records = CreateRawBuffer((uint64_t)capacity * (Util::EyeCount()) * kTierCount * kCullRecordStride, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0, "GrassOptimizations::CompactedBuf");
+		const uint32_t count = capacity * Util::EyeCount();
+		const auto desc = StructuredBufferDesc<std::array<std::byte, kCullRecordStride>>(count, true, false);
+		GrassCullBuffers output;
 		for (uint32_t tier = 0; tier < kTierCount; ++tier) {
-			D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-			srv.Format = DXGI_FORMAT_R32_TYPELESS;
-			srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-			srv.BufferEx.FirstElement = tier * capacity * (Util::EyeCount()) * kCullRecordStride / 4;
-			srv.BufferEx.NumElements = capacity * (Util::EyeCount()) * kCullRecordStride / 4;
-			srv.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-
-			buffers.records->CreateSRV(srv);
-			buffers.compactedSRVs[tier] = std::move(buffers.records->srv);
-			Util::SetResourceName(buffers.compactedSRVs[tier].get(), "GrassOptimizations::CompactedBuf Tier%u SRV", tier);
+			const auto name = std::format("GrassOptimizations::CompactedBuf Tier{}", tier);
+			auto& buffer = output.tiers[tier];
+			buffer = std::make_unique<StructuredBuffer>(desc, count, name.c_str());
+			buffer->CreateSRV();
+			buffer->CreateUAV();
 		}
 
-		buffers.capacity = capacity;
+		output.capacity = capacity;
+		buffers = std::move(output);
 
 		return true;
 	} catch (...) {
@@ -428,7 +404,7 @@ bool GrassBucketStore::EnsureArgsCapacity(uint32_t count)
 	const uint64_t capacity = std::max<uint64_t>(count, 2ull * argsCapacity);
 
 	try {
-		auto buffer = CreateRawBuffer(capacity * (Util::EyeCount()) * kTierCount * kArgsStride, D3D11_BIND_UNORDERED_ACCESS, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "GrassOptimizations::ArgsBuf");
+		auto buffer = Util::CreateRawBuffer(capacity * (Util::EyeCount()) * kTierCount * kArgsStride, D3D11_BIND_UNORDERED_ACCESS, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "GrassOptimizations::ArgsBuf");
 		arguments = std::move(buffer);
 		argsCapacity = (uint32_t)capacity;
 
@@ -452,7 +428,7 @@ bool GrassBucketStore::PrepareCullOutputs(std::span<GrassBucket*> visible)
 		used += std::min((uint64_t)bucket->residentInstances, (uint64_t)bucket->groupCount * kCullGroupSize);
 	}
 
-	const uint32_t maxCapacity = UINT32_MAX / (kTierCount * (Util::EyeCount()) * kCullRecordStride);
+	const uint32_t maxCapacity = UINT32_MAX / (Util::EyeCount() * kCullRecordStride);
 	if (used > maxCapacity)
 		return false;
 

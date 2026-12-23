@@ -41,6 +41,8 @@ namespace NR
 	struct Tuning
 	{
 		static constexpr float kMinStrength = 0.0f, kMaxStrength = 2.0f;
+		/** @brief Feature 18 clamps Intensity here, so a larger value changes nothing. */
+		static constexpr float kMaxIntensity = 1.0f;
 		static constexpr float kDefaultStrength = 1.0f, kAutomaticSkinStructure = -1.0f;
 		static constexpr float kMinColorStrength = 0.0f, kMaxColorStrength = 1.0f, kDefaultColorStrength = 0.0f;
 		static constexpr uint32_t kMaxStyle = 2;
@@ -120,6 +122,9 @@ namespace NR
 		/** @brief NR strength per material, 1 applies it fully and 0 bypasses it there. Unlabelled pixels use strengthOther. */
 		float strengthSkin = 1.0f, strengthHair = 1.0f, strengthEyes = 1.0f;
 		float strengthFoliage = 1.0f, strengthLandscape = 1.0f, strengthCloth = 1.0f, strengthMetal = 1.0f, strengthOther = 1.0f;
+		/** @brief NR structure edit strength per material, 1 applies it fully and 0 removes it there. Unlabelled pixels use structureOther. */
+		float structureSkin = 1.0f, structureHair = 1.0f, structureEyes = 1.0f;
+		float structureFoliage = 1.0f, structureLandscape = 1.0f, structureCloth = 1.0f, structureMetal = 1.0f, structureOther = 1.0f;
 		/** @brief Box-filter radius, in pixels, that blends each material's strength into its neighbours. */
 		uint32_t strengthEdgeSoftness = 2;
 		/**
@@ -189,13 +194,22 @@ namespace NR
 			return { &Tuning::strengthOther, &Tuning::strengthSkin, &Tuning::strengthHair, &Tuning::strengthEyes, &Tuning::strengthFoliage, &Tuning::strengthLandscape, &Tuning::strengthCloth, &Tuning::strengthMetal };
 		}
 
+		/** @brief The structure field of each material, indexed by NeuralRenderingCategory id; mirrors StrengthMembers. */
+		static constexpr std::array<float Tuning::*, MaterialStrength::kCount> StructureMembers()
+		{
+			return { &Tuning::structureOther, &Tuning::structureSkin, &Tuning::structureHair, &Tuning::structureEyes, &Tuning::structureFoliage, &Tuning::structureLandscape, &Tuning::structureCloth, &Tuning::structureMetal };
+		}
+
 		/** @brief Bounds and orders the material strengths for the shader's cbuffer and NeuralRenderingCategory ids. */
 		[[nodiscard]] MaterialStrength::Values MaterialStrengths() const
 		{
 			MaterialStrength::Values values;
-			const auto members = StrengthMembers();
-			for (uint32_t category = 0; category < MaterialStrength::kCount; ++category)
-				values.strength[category] = this->*members[category];
+			const auto strengthMembers = StrengthMembers();
+			const auto structureMembers = StructureMembers();
+			for (uint32_t category = 0; category < MaterialStrength::kCount; ++category) {
+				values.strength[category] = this->*strengthMembers[category];
+				values.structure[category] = this->*structureMembers[category];
+			}
 			values.edgeSoftness = strengthEdgeSoftness;
 			return MaterialStrength::Sanitize(values);
 		}
@@ -222,6 +236,12 @@ namespace NR
 			materialStrength = std::any_of(values.begin(), values.end(), [](float value) { return value < MaterialStrength::kMaxStrength; });
 		}
 
+		/** @brief Whether a value the runtime reads when it creates the model differs, so existing features must be rebuilt. */
+		[[nodiscard]] bool CreationValuesDiffer(const Tuning& other) const
+		{
+			return useAutoMask != other.useAutoMask;
+		}
+
 		/** @brief Writes the eight strengths, in NeuralRenderingCategory id order, leaving the by-material switch alone. */
 		void ApplyStrengths(const std::array<float, MaterialStrength::kCount>& strengths)
 		{
@@ -235,7 +255,8 @@ namespace NR
 		{
 			style = std::min(style, kMaxStyle);
 			regionFit = std::min(regionFit, kMaxRegionFit);
-			for (auto* strength : { &intensity, &localToneStrength, &localStructureStrength,
+			intensity = Util::ClampFinite(intensity, kMinStrength, kMaxIntensity, kDefaultStrength);
+			for (auto* strength : { &localToneStrength, &localStructureStrength,
 					 &skinToneStrength, &hairToneStrength, &eyeToneStrength, &foliageToneStrength, &landscapeToneStrength })
 				*strength = Util::ClampFinite(*strength, kMinStrength, kMaxStrength, kDefaultStrength);
 			skinStructureStrength = Util::ClampFinite(skinStructureStrength, kAutomaticSkinStructure, kMaxStrength, kAutomaticSkinStructure);
@@ -249,6 +270,14 @@ namespace NR
 			strengthLandscape = materialStrengths.strength[MaterialStrength::kLandscape];
 			strengthCloth = materialStrengths.strength[MaterialStrength::kCloth];
 			strengthMetal = materialStrengths.strength[MaterialStrength::kMetal];
+			structureOther = materialStrengths.structure[MaterialStrength::kNone];
+			structureSkin = materialStrengths.structure[MaterialStrength::kSkin];
+			structureHair = materialStrengths.structure[MaterialStrength::kHair];
+			structureEyes = materialStrengths.structure[MaterialStrength::kEyes];
+			structureFoliage = materialStrengths.structure[MaterialStrength::kFoliage];
+			structureLandscape = materialStrengths.structure[MaterialStrength::kLandscape];
+			structureCloth = materialStrengths.structure[MaterialStrength::kCloth];
+			structureMetal = materialStrengths.structure[MaterialStrength::kMetal];
 			strengthEdgeSoftness = materialStrengths.edgeSoftness;
 			materialMapMode = std::min(materialMapMode, MaterialMap::kMaxMode);
 			materialMapFilter = MaterialMap::Sanitize(materialMapFilter);

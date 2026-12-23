@@ -8,6 +8,8 @@
 #include <d3dcompiler.h>
 #include <filesystem>
 #include <functional>
+#include <optional>
+#include <string>
 #include <type_traits>
 #include <winrt/base.h>
 
@@ -16,9 +18,17 @@ namespace DirectX
 	class ScratchImage;
 }
 
+class Texture2D;
+
 namespace Util
 {
 	class HeightMap;
+	/** @brief Formats the active DirectX or C++ exception; call only from a catch handler. */
+	std::string DescribeCurrentD3DException();
+
+	/** @brief Creates a single-mip square texture with an SRV and optional UAV. The caller owns the result. */
+	Texture2D* CreateSquareTexture(uint32_t dim, DXGI_FORMAT format, bool unorderedAccess, const char* name);
+
 	// The REX::W32 <-> SDK pairings live in CommonLib so every consumer shares one
 	// table; re-exported here to keep this codebase's Util:: call sites.
 	using REX::W32::AsReal;
@@ -61,24 +71,21 @@ namespace Util
 	void SetResourceName(ID3D11DeviceChild* Resource, const char* Format, ...);
 
 	/**
-	 * @brief Holds D3D11 multithread protection and the device lock on the immediate context for its scope.
-	 * Holders are reference counted: protection is restored to its prior state only when the last holder leaves,
-	 * so overlapping scopes never turn it off under each other. Protection must not outlive the scope; leaving it
-	 * on corrupts ReverseZ depth state.
+	 * @brief Holds the engine's renderer lock, which guards the immediate context, for its scope.
+	 * Never take it in a hook an engine job thread can reach (Present, movie draw): the render thread holds it
+	 * while waiting on those jobs, so blocking there deadlocks.
 	 */
-	class MultithreadScope
+	class RendererLock
 	{
 	public:
-		explicit MultithreadScope(ID3D11DeviceContext* context);
-		~MultithreadScope();
-		MultithreadScope(const MultithreadScope&) = delete;
-		MultithreadScope& operator=(const MultithreadScope&) = delete;
-
-		/** @brief False when ID3D11Multithread could not be obtained and no lock is held. */
-		explicit operator bool() const { return multithread != nullptr; }
+		explicit RendererLock(RE::BSGraphics::Renderer& renderer) :
+			renderer(renderer) { renderer.Lock(); }
+		~RendererLock() { renderer.Unlock(); }
+		RendererLock(const RendererLock&) = delete;
+		RendererLock& operator=(const RendererLock&) = delete;
 
 	private:
-		winrt::com_ptr<REX::W32::ID3D11Multithread> multithread;
+		RE::BSGraphics::Renderer& renderer;
 	};
 
 	/**
@@ -105,9 +112,10 @@ namespace Util
 	 * @param Defines Preprocessor macro name/value pairs to pass to the compiler.
 	 * @param ProgramType Shader model target (e.g. "ps_5_0", "vs_5_0", "cs_5_0").
 	 * @param Program Entry point function name (defaults to "main").
+	 * @param bytecode If non-null, receives the compiled blob.
 	 * @return The compiled shader object, or nullptr on failure. A failed compile is not retried until ClearShaderCompileFailures().
 	 */
-	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program = "main");
+	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program = "main", ID3DBlob** bytecode = nullptr);
 
 	/**
 	 * @brief Log a D3DCompile error/warning blob verbatim, if present.
@@ -124,6 +132,9 @@ namespace Util
 	 * @brief Allow previously failed CompileShader requests to compile again.
 	 */
 	void ClearShaderCompileFailures();
+
+	/** @brief Counts ClearShaderCompileFailures calls; a change means failed compiles may now succeed. */
+	std::uint64_t GetShaderCompileFailureGeneration();
 
 	/** @brief True for supported float-sampled material formats with continuous alpha, including sRGB aliases; excludes BC1, integer and typeless formats. */
 	bool SupportsMaterialAlpha(DXGI_FORMAT format);
@@ -203,6 +214,17 @@ namespace Util
 	HRESULT SaveTextureToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Texture2D* tex);
 
 	/**
+	 * @brief Read a GPU buffer back through a staging copy and write its bytes to a file.
+	 * @param device The D3D11 device.
+	 * @param context The immediate device context used for staging.
+	 * @param path Destination file path.
+	 * @param buffer The buffer to dump.
+	 * @param name Debug name for the staging resource.
+	 * @return True when the copy and write both succeeded.
+	 */
+	bool SaveBufferToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Buffer* buffer, const char* name);
+
+	/**
 	 * @brief Load a DDS texture from disk and create a texture with its SRV.
 	 * @param device The D3D11 device.
 	 * @param path Path to the DDS file.
@@ -230,6 +252,23 @@ namespace Util
 	 * @return The depth SRV, or nullptr if unavailable.
 	 */
 	ID3D11ShaderResourceView* GetCurrentSceneDepthSRV(bool prefer16bit = false);
+
+	/** @brief SRV format that reads a typeless depth resource as a colour, or empty when the format needs no remap. */
+	constexpr std::optional<DXGI_FORMAT> GetDepthViewFormat(DXGI_FORMAT a_format)
+	{
+		switch (a_format) {
+		case DXGI_FORMAT_R24G8_TYPELESS:
+			return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+		case DXGI_FORMAT_R32G8X24_TYPELESS:
+			return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+		case DXGI_FORMAT_R32_TYPELESS:
+			return DXGI_FORMAT_R32_FLOAT;
+		case DXGI_FORMAT_R16_TYPELESS:
+			return DXGI_FORMAT_R16_UNORM;
+		default:
+			return std::nullopt;
+		}
+	}
 
 	/**
 	 * @brief RAII guard that snapshots the D3D11 pipeline state a fullscreen

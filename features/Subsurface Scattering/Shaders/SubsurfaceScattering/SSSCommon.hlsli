@@ -21,6 +21,8 @@ cbuffer PerFrameSSS : register(b1)
 	uint pad;
 	float4 MeanFreePathBase;
 	float4 MeanFreePathHuman;
+	uint2 DispatchOrigin;
+	uint2 DispatchExtent;
 };
 
 float3 SSSDecodeAlbedo(float3 encodedAlbedo)

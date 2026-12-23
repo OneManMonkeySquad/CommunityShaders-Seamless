@@ -46,6 +46,8 @@ public:
 	virtual void ClearShaderCache() override;
 	/** @brief Compiles the probe update compute shader from HLSL source. */
 	void CompileComputeShaders();
+	/** @brief Binds the probe, coverage, zenith and shadow-visibility SRVs at t50-t53 for pixel shaders; binds nulls for any texture not yet created. */
+	void BindProbeResources(ID3D11DeviceContext* a_context);
 
 	/** @brief Dispatches the probe update compute shader during the prepass stage. */
 	virtual void Prepass() override;
@@ -124,6 +126,8 @@ public:
 	Texture2D* texOcclusion = nullptr;
 	Texture2D* texZenithOcclusion = nullptr;
 	eastl::unique_ptr<Texture3D> texProbeArray;
+	/** The probe array SRV, or null while the feature is unloaded or has released its volumes. */
+	ID3D11ShaderResourceView* GetProbeArraySRV() const { return loaded && texProbeArray ? texProbeArray->srv.get() : nullptr; }
 	eastl::unique_ptr<Texture3D> texAccumFramesArray;
 	eastl::unique_ptr<Texture3D> texProbeCoverage;
 	eastl::unique_ptr<Texture3D> texShadowBitmask;
@@ -145,6 +149,11 @@ public:
 
 	// cached variables
 	std::atomic_bool queuedResetSkylighting{ true };
+	uint32_t interiorFrames = 0;
+	static constexpr uint32_t kReleaseInteriorFrames = 60;
+	bool probeVolumesFailed = false;
+	uint probeVolumesFailFrame = 0;
+	static constexpr uint kProbeVolumeRetryFrames = 300;
 	bool inOcclusion = false;
 	// World height of the probe grid's bottom layer, from the snapped grid origin.
 	float probeGridBottomZ = -FLT_MAX;
@@ -163,6 +172,13 @@ public:
 
 	/** @brief Requests a probe rebuild on the render thread. */
 	void ResetSkylighting();
+	/**
+	 * @brief Creates the probe volumes from the active grid quality when missing and queues a rebuild.
+	 * @return True when the volumes exist. A failed allocation is retried after kProbeVolumeRetryFrames.
+	 */
+	bool EnsureProbeVolumes();
+	/// Frees the probe volumes; nothing samples them inside an interior cell.
+	void ReleaseProbeVolumes();
 
 	std::chrono::time_point<std::chrono::system_clock> lastUpdateTimer = std::chrono::system_clock::now();
 

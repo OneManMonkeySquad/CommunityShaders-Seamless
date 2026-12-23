@@ -1,10 +1,7 @@
 #include "PostProcessingMode.h"
 
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11.h"
-#	include "Features/Effects11/EffectManager.h"
-#endif
-#include "Features/LinearLighting.h"
+#include "Features/Effects11.h"
+#include "Features/Effects11/EffectManager.h"
 #include "Features/PostProcessing.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -36,30 +33,24 @@ namespace PostProcessingMode
 		/** @brief Startup applied a mode, so the pipeline flags reflect a choice and later loads apply right away. */
 		bool resolved = false;
 
-#if defined(ENABLE_EFFECTS11)
 		/** @brief Effects 11 is initialized, so its UseEffect setting can be written. */
 		bool IsEffects11Ready()
 		{
 			return globals::features::effects11.loaded && EffectManager::GetSingleton().IsInitialized();
 		}
-#endif
 
 		/** @brief Effects 11 has a compiled preset to run, so it can claim the pipeline slot. */
 		bool CanUseEffects11()
 		{
-#if defined(ENABLE_EFFECTS11)
 			return IsEffects11Ready() && EffectManager::GetSingleton().IsPresetLoaded();
-#else
-			return false;
-#endif
 		}
 
-		/** @brief Effects 11 with a loaded preset, else Post Processing if installed, else Vanilla. */
+		/** @brief Without a pack choice, only a loaded Effects 11 preset replaces Vanilla. */
 		Mode ResolveDefaultMode()
 		{
 			if (CanUseEffects11())
 				return Mode::Effects11;
-			return globals::features::postProcessing.loaded ? Mode::PostProcessing : Mode::Vanilla;
+			return kDefaultMode;
 		}
 
 		/** @brief Whether the mode's pipeline can run now; Vanilla always can. */
@@ -78,25 +69,26 @@ namespace PostProcessingMode
 		/** @brief Switches the pipeline flags without the user-facing side effects of Set(). */
 		void Apply(Mode mode)
 		{
-#if defined(ENABLE_EFFECTS11)
 			if (IsEffects11Ready())
 				globals::features::effects11.SetUseEffect(mode == Mode::Effects11);
-#endif
 			globals::features::postProcessing.bypass = mode != Mode::PostProcessing;
 		}
 	}
 
 	Mode Get()
 	{
-#if defined(ENABLE_EFFECTS11)
 		if (globals::features::effects11.IsPresetEnabled())
 			return Mode::Effects11;
-#endif
 		const auto& postProcessing = globals::features::postProcessing;
 		return postProcessing.loaded && !postProcessing.bypass ? Mode::PostProcessing : Mode::Vanilla;
 	}
 
-	bool Set(Mode mode, bool enableLinearLighting)
+	bool IsEffects11Rendering()
+	{
+		return globals::features::effects11.loaded && globals::features::effects11.enableEffect;
+	}
+
+	bool Set(Mode mode)
 	{
 		if (!IsAvailable(mode))
 			return false;
@@ -104,10 +96,12 @@ namespace PostProcessingMode
 		heldMode.reset();
 		resolved = true;
 		Apply(mode);
-		// Manual pipeline switches start linear; preset selection preserves personal feature settings.
-		if (enableLinearLighting && mode == Mode::PostProcessing)
-			globals::features::linearLighting.settings.enableLinearLighting = true;
 		return true;
+	}
+
+	bool IsModeAvailable(Mode mode)
+	{
+		return IsAvailable(mode);
 	}
 
 	void Load(const json& a_general)
@@ -202,8 +196,6 @@ namespace PostProcessingMode
 		if (changed && modes[selected] != current) {
 			Set(modes[selected]);
 			globals::state->CheckCoreSettingsChanged();
-			// Set() may have turned Linear Lighting on, which the host page's own feature check does not cover.
-			globals::state->CheckFeatureSettingsChanged(&globals::features::linearLighting);
 		}
 		Util::AddTooltip(T("ui.post_processing_mode.tooltip",
 			"Only one pipeline runs at a time. Vanilla uses the game's original post processing."));

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "OverlayFeature.h"
 #include "UnifiedWater/Flowmap.h"
 #include "UnifiedWater/WaterCache.h"
@@ -8,6 +8,8 @@
 /** @brief Replaces distant water tiles with LOD0 water to eliminate water LOD mismatch. */
 struct UnifiedWater : OverlayFeature
 {
+	using PostSetupGeometryObserver = void (*)();
+
 	virtual inline std::string GetName() override { return "Unified Water"; }
 	virtual std::string GetDisplayName() override { return T("feature.unified_water.name", "Unified Water"); }
 	/** @brief Returns the short identifier used for file paths and logging. */
@@ -41,16 +43,23 @@ struct UnifiedWater : OverlayFeature
 	};
 
 	/** @brief Hook that intercepts terrain block attachment to inject unified water meshes. */
-	struct BGSTerrainBlock_Attach
+	struct BGSTerrainChunk_Attach
 	{
-		static void thunk(RE::BGSTerrainBlock* block);
+		static void thunk(RE::BGSTerrainChunk* block);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
 	/** @brief Hook that intercepts terrain block detachment to clean up unified water meshes. */
-	struct BGSTerrainBlock_Detach
+	struct BGSTerrainChunk_Detach
 	{
-		static void thunk(RE::BGSTerrainBlock* block);
+		static void thunk(RE::BGSTerrainChunk* block);
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	/** @brief Hook that repairs shared reflection and normals materials left dangling by water removal before the engine reuses them. */
+	struct TESWaterSystem_AddWater
+	{
+		static void thunk(RE::TESWaterSystem* waterSystem, RE::NiAVObject* water, RE::TESWaterForm* waterType, float waterHeight, const RE::BSTArray<RE::NiPointer<RE::BSMultiBoundAABB>>* multiBounds, bool noDisplacement, bool isProcedural);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
@@ -101,8 +110,7 @@ struct UnifiedWater : OverlayFeature
 	};
 
 	virtual bool HasDebugSection() const override { return true; }
-
-	/** @brief Draws the Debug section (flowmap and water cache regeneration). */
+	/** @brief Draws flowmap and water-cache regeneration controls. */
 	virtual void DrawDebugSection() override;
 
 	/** @brief Draws the debug overlay showing water cache build progress. */
@@ -115,14 +123,42 @@ struct UnifiedWater : OverlayFeature
 
 	virtual bool IsCore() const override { return true; }
 	virtual bool SupportsVR() override { return true; }
+	bool UsesMainSettings() const override { return false; }
 
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
+	/** @brief Installs the water SetupGeometry hook once, for observers that run without Unified Water loaded. */
+	static void InstallSetupGeometryHook();
+	/// Sets the observer called after the water SetupGeometry hook runs; nullptr removes it.
+	static void SetPostSetupGeometryObserver(PostSetupGeometryObserver a_observer) noexcept;
+	/// Returns a borrowed flowmap view, or nullptr when unavailable.
+	ID3D11ShaderResourceView* GetFlowmapSRV() const
+	{
+		RE::NiPointer<RE::NiSourceTexture> texture;
+		return IsWaterDataReady() && flowmap.TryGetFlowmap(texture) && texture && texture->rendererTexture ? Util::AsReal(texture->rendererTexture->resourceView) : nullptr;
+	}
+
+	/// Returns the flowmap origin and size in world cells; false when unavailable.
+	bool GetFlowmapMapping(float& a_offsetX, float& a_offsetY, float& a_width, float& a_height) const
+	{
+		if (!IsWaterDataReady() || flowmap.GetWidth() <= 0 || flowmap.GetHeight() <= 0)
+			return false;
+		a_offsetX = static_cast<float>(flowmap.GetOffsetX());
+		a_offsetY = static_cast<float>(flowmap.GetOffsetY());
+		a_width = static_cast<float>(flowmap.GetWidth());
+		a_height = static_cast<float>(flowmap.GetHeight());
+		return true;
+	}
+
+	/** @brief Reports whether generated water can be used. */
+	json GetDiagnostics() override;
 
 private:
 	RE::NiPointer<RE::BSTriShape> waterMesh;
-	Flowmap* flowmap = nullptr;
-	WaterCache* waterCache = nullptr;
+	uint64_t loadOrderHash = 0;
+	Flowmap flowmap;
+	WaterCache waterCache;
+	std::atomic_bool waterDataReady{ false };
 
 	RE::NiPointer<RE::NiNode>* gWaterLOD = nullptr;
 	RE::NiPointer<RE::NiSourceTexture>* gFlowMapSourceTex = nullptr;
@@ -134,10 +170,10 @@ private:
 	std::atomic_bool exteriorWorldspaceActive{ false };
 	std::atomic_bool mapMenuOpen{ false };
 
-	void SetFlowmapTex() const;
-	/** @brief Returns whether the water mesh and cache built in DataLoaded are available; hooks installed in PostPostLoad run before it and survive its failure paths. */
+	void SetFlowmapTex(const RE::NiPointer<RE::NiSourceTexture>& tex) const;
+	/** @brief Returns whether DataLoaded published validated water resources for hooks and shaders. */
 	bool IsWaterDataReady() const;
 	bool IsExteriorWorldspaceActive() const;
 	void UpdateWaterLODCull() const;
-	static bool LoadOrderChanged();
+	static bool LoadOrderChanged(uint64_t& hash);
 };

@@ -77,6 +77,18 @@ public:
 	/** @brief SeamlessSkyrim: the world's VSM again after a portal pass built its own into the same textures. */
 	void RestoreWorld();
 
+	/**
+	 * @brief Binds the shared VSM shadow map for a draw that runs with isolated context state.
+	 *
+	 * Unlike SetShaderResources() this never consults the per-frame bind cache, whose recorded slot belongs to
+	 * the caller's own context state.
+	 */
+	void BindShadowMap(ID3D11DeviceContext* a_context) const
+	{
+		ID3D11ShaderResourceView* shadowMap = shadowCopySRV;
+		a_context->PSSetShaderResources(kSharedShadowMapShaderSlot, 1, &shadowMap);
+	}
+
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;

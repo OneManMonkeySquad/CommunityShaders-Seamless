@@ -1,6 +1,9 @@
 #pragma once
 
 #include <d3d11.h>
+#include <limits>
+#include <memory>
+#include <stdexcept>
 #include <string>
 
 #include <Windows.Foundation.h>
@@ -201,6 +204,38 @@ public:
 		ctx->Unmap(resource.get(), 0);
 	}
 
+	/**
+	 * @brief Uploads a buffer prefix with write-discard, leaving the rest undefined.
+	 * @note Shaders must limit reads to the uploaded prefix.
+	 */
+	void UpdatePartial(void const* src_data, size_t data_size)
+	{
+		auto ctx = globals::d3d::context;
+		D3D11_MAPPED_SUBRESOURCE mapped_buffer{};
+		DX::ThrowIfFailed(ctx->Map(resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped_buffer));
+		memcpy(mapped_buffer.pData, src_data, data_size > desc.ByteWidth ? desc.ByteWidth : data_size);
+		ctx->Unmap(resource.get(), 0);
+	}
+
+	/**
+	 * @brief Updates a byte range without discarding the rest of the buffer.
+	 * @pre The buffer uses D3D11_USAGE_DEFAULT.
+	 * @pre For structured buffers, byteOffset and byteSize are multiples of StructureByteStride.
+	 * @note Invalid ranges throw before uploading. Valid empty ranges do nothing.
+	 */
+	void UpdateRange(void const* src_data, size_t byteOffset, size_t byteSize)
+	{
+		const auto stride = desc.StructureByteStride;
+		if (byteOffset > desc.ByteWidth || byteSize > desc.ByteWidth - byteOffset ||
+			((desc.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) && (!stride || byteOffset % stride || byteSize % stride)))
+			DX::ThrowIfFailed(E_INVALIDARG);
+		if (!byteSize)
+			return;
+
+		const D3D11_BOX box{ static_cast<UINT>(byteOffset), 0u, 0u, static_cast<UINT>(byteOffset + byteSize), 1u, 1u };
+		globals::d3d::context->UpdateSubresource(resource.get(), 0, &box, src_data, 0, 0);
+	}
+
 	/** @brief Uploads an array of elements to the structured buffer. */
 	template <typename T>
 	void UpdateList(T const& src_data, std::int64_t count)
@@ -256,6 +291,58 @@ public:
 private:
 	std::string name_;
 };
+
+namespace Util
+{
+	/** @brief Creates a structured buffer with an SRV, plus a UAV unless the CPU writes it. */
+	template <class T>
+	std::unique_ptr<Buffer> CreateStructuredBuffer(uint32_t count, const char* name, bool cpuWritable = false)
+	{
+		if (count == 0 || count > std::numeric_limits<uint32_t>::max() / sizeof(T))
+			throw std::invalid_argument("Invalid structured-buffer dimensions");
+
+		auto buffer = std::make_unique<Buffer>(StructuredBufferDesc<T>(static_cast<uint64_t>(count), !cpuWritable, cpuWritable), nullptr, name);
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = DXGI_FORMAT_UNKNOWN;
+		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srv.Buffer.NumElements = count;
+		buffer->CreateSRV(srv);
+		if (!cpuWritable) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+			uav.Format = DXGI_FORMAT_UNKNOWN;
+			uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			uav.Buffer.NumElements = count;
+			buffer->CreateUAV(uav);
+		}
+		return buffer;
+	}
+
+	/** @brief Creates a default-usage raw buffer, with a raw UAV when bindings include unordered access. */
+	inline std::unique_ptr<Buffer> CreateRawBuffer(uint64_t bytes, uint32_t bindings, uint32_t misc, const char* name)
+	{
+		if (bytes > UINT32_MAX)
+			throw std::length_error("Raw buffer exceeds D3D11 ByteWidth");
+
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = (UINT)bytes;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = bindings;
+		desc.MiscFlags = misc | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+
+		auto buffer = std::make_unique<Buffer>(desc, nullptr, name);
+		if (bindings & D3D11_BIND_UNORDERED_ACCESS) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+			uav.Format = DXGI_FORMAT_R32_TYPELESS;
+			uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			uav.Buffer.NumElements = desc.ByteWidth / 4;
+			uav.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+			buffer->CreateUAV(uav);
+		}
+
+		return buffer;
+	}
+}
 
 /** @brief RAII wrapper around a D3D11 1D texture with SRV, UAV, and RTV support. */
 class Texture1D

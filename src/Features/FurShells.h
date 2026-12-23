@@ -2,6 +2,7 @@
 
 #include "FurShells/InertiaSpring.h"
 #include "FurShells/Interactors.h"
+#include "Utils/LastUpload.h"
 
 struct FurShells : Feature
 {
@@ -119,7 +120,7 @@ private:
 		float RootTest;
 		float Density;
 		float TipWeight;
-		float Pad0 = 0.0f;
+		float MaskInRed = 0.0f;
 		float Pad1 = 0.0f;
 		float4 Wind;
 		float WetStrength;
@@ -146,6 +147,7 @@ private:
 	struct ShellData
 	{
 		ShellOverride values;
+		std::optional<bool> maskInRed;
 		bool overridden = false;
 		bool skin = false;
 	};
@@ -282,7 +284,7 @@ private:
 	float lastMaxInertia = 0.0f;
 	RE::NiSourceTexture* lastDiffuse = nullptr;
 	ShellLookup lastLookup;
-	PerPass lastPerPass{};
+	Util::LastUpload<PerPass> lastPerPass;
 	winrt::com_ptr<ID3D11VertexShader> savedVertexShader;
 	winrt::com_ptr<ID3D11PixelShader> savedPixelShader;
 	ID3D11VertexShader* furVertexShader = nullptr;

@@ -41,6 +41,7 @@ find_package(directxtk CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
 find_package(xxHash CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+find_package(unordered_dense CONFIG REQUIRED)
 # test_generationclaim.cpp uses <thread>/<latch>; MSVC links this in
 # implicitly, but Threads::Threads keeps the target portable to other toolchains.
 find_package(Threads REQUIRED)
@@ -64,8 +65,13 @@ add_executable(
     test_bootsnapshot.cpp
     test_dynamicnearclip.cpp
     test_camera_reprojection.cpp
+    test_projection_math.cpp
     test_dlssg_dynamic.cpp
     test_dlssg_preset.cpp
+    test_runtimeupscalerpolicy.cpp
+    test_vrapi_transition.cpp
+    test_vrapi_abi.cpp
+    test_osapi.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp
@@ -74,16 +80,25 @@ add_executable(
     test_input.cpp
     test_stringutils.cpp
     test_isl_radiusmath.cpp
+    test_lightingownership.cpp
     test_shadowcaster_math.cpp
     test_lodshadow_update_budget.cpp
+    test_atmospherelutcache.cpp
+    test_water_reflection_schedule.cpp
+    test_cloud_capture_window.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
     test_mathutils.cpp
+    test_capsule_fit.cpp
+    test_preset_helpers.cpp
     test_snowcover_math.cpp
     test_snowdeformation_math.cpp
     test_rain_texture_footprint.cpp
+    test_rain_math.cpp
     test_llf_sanitize.cpp
+    test_llf_sun_shadows.cpp
     test_litregion.cpp
+    test_interior_sun_intensity.cpp
     test_litcap.cpp
     test_passchainguard.cpp
     test_hdr_png_metadata.cpp
@@ -93,28 +108,48 @@ add_executable(
     test_shaderdescriptor.cpp
     test_contenthash.cpp
     test_shadercachemanifest.cpp
+    test_shadercostestimate.cpp
     test_shadercontentstore.cpp
     test_featureflipimpact.cpp
     test_devbenchnotices.cpp
     test_shadercacheclear.cpp
     test_generationclaim.cpp
     test_framelatch.cpp
+    test_revisioncache.cpp
+    test_lastupload.cpp
     test_render_extent.cpp
     test_dlssg_input_fence.cpp
     test_lightattachgate.cpp
     test_pointersearch.cpp
     test_splitlatchbackoff.cpp
     test_shaderinclude.cpp
+    test_pathkey.cpp
     test_settingspatch.cpp
     test_weatheridparser.cpp
     test_undohistory.cpp
     test_effectsourcecompatibility.cpp
     test_effects11_settings.cpp
+    test_effects11_ownership.cpp
     test_versiongate.cpp
     test_presetinclude.cpp
     test_unifiedpresets.cpp
+    test_weatherstorm.cpp
     test_windfield.cpp
+    test_sspp_coating_capacity.cpp
+    test_sspp_coating_unwrap.cpp
+    test_sspp_height_scroll.cpp
+    test_sspp_native_particles.cpp
+    test_sspp_pressure_filter.cpp
+    test_sspp_snow_rate.cpp
+    test_sspp_snow_weather.cpp
+    test_sspp_weapon_trail_curve.cpp
+    test_sspp_wind_readback.cpp
+    test_windstorm.cpp
+    test_tree_geometry_names.cpp
+    test_swingsuppression.cpp
+    test_water_flowmap_layout.cpp
     test_sehguard.cpp
+    test_shader_lookup_cache.cpp
     test_nr_decisions.cpp
     test_nr_cadence.cpp
     test_nr_combat_pause.cpp
@@ -131,21 +166,29 @@ add_executable(
     test_prerequisitechain.cpp
     test_desktop_mirror.cpp
     test_furshellassetscan.cpp
+    test_furshelllimits.cpp
+    test_detailmaps_rulecache.cpp
     test_furinertiaspring.cpp
     test_region.cpp
     test_bound_points.cpp
+    test_interior_sun_depth_extension.cpp
+    test_screen_rect.cpp
     test_region_overlay.cpp
     test_tablabel.cpp
     test_imguilayout.cpp
     test_control_value.cpp
     test_vr_helper_combo.cpp
     test_profiler.cpp
+    test_ui_blend_coverage.cpp
+    test_isolatedcontextstate.cpp
+    test_stagingreadbackring.cpp
     # Stub I18n::Get so units-under-test that call T() (Subrect's DrawEditor)
     # link without pulling the translation loader into the test binary.
     i18n_stub.cpp
     # Compile the unit-under-test directly into the test binary so we don't
     # depend on the plugin DLL build (which pulls in FFX/Streamline/etc.).
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/SphericalHarmonics.cpp"
@@ -163,7 +206,12 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Features/FurShells/AssetScan.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/WindField.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/TransientWindImpulse.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Actors/CoatingUnwrap.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Fields/WindFieldReadback.cpp"
 )
+
+# CoatingUnwrap links xatlas, a test-only dependency kept off screenshot_tests_devbench.
+target_link_libraries(cpp_tests PRIVATE unofficial::xatlas::xatlas)
 
 target_include_directories(
     cpp_tests
@@ -175,6 +223,8 @@ target_compile_definitions(
     cpp_tests
     PRIVATE CPP_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
 )
+
+target_include_directories(cpp_tests PRIVATE "${CMAKE_SOURCE_DIR}/include")
 
 # Exercise capture policy in both production and DevBench configurations.
 add_executable(
@@ -221,9 +271,12 @@ foreach(cpp_test_target IN ITEMS cpp_tests screenshot_tests_devbench)
             Microsoft::DirectXTex
             magic_enum::magic_enum
             xxHash::xxhash
+            unordered_dense::unordered_dense
             spdlog::spdlog
+            d3d11
             d3dcompiler
             bcrypt
+            windowsapp
             Threads::Threads
     )
 

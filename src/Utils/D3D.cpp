@@ -1,8 +1,12 @@
 #include "D3D.h"
+#include <exception>
+#include <format>
 
+#include "Buffer.h"
 #include "Deferred.h"
 #include "Features/TerrainBlending.h"
 #include "ShaderCache.h"
+#include "ShaderCompileFailures.h"
 #include "State.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
@@ -12,41 +16,49 @@
 #include <DirectXTex.h>
 #include <cassert>
 #include <d3dcompiler.h>
-#include <mutex>
-#include <unordered_set>
+#include <fstream>
 
 namespace Util
 {
-	namespace
+	std::string DescribeCurrentD3DException()
 	{
-		std::mutex multithreadScopeMutex;
-		int multithreadScopeHolders = 0;
-		BOOL multithreadScopePriorProtection = FALSE;
+		try {
+			throw;
+		} catch (const winrt::hresult_error& error) {
+			return std::format("HRESULT 0x{:08X}: {}", static_cast<uint32_t>(error.code()), winrt::to_string(error.message()));
+		} catch (const std::exception& error) {
+			return error.what();
+		} catch (...) {
+			return "unknown exception";
+		}
 	}
 
-	MultithreadScope::MultithreadScope(ID3D11DeviceContext* context)
+	Texture2D* CreateSquareTexture(uint32_t dim, DXGI_FORMAT format, bool unorderedAccess, const char* name)
 	{
-		if (!context || FAILED(context->QueryInterface(multithread.put()))) {
-			multithread = nullptr;
-			return;
-		}
-		{
-			std::lock_guard lock(multithreadScopeMutex);
-			const BOOL prior = multithread->SetMultithreadProtected(TRUE);
-			if (multithreadScopeHolders++ == 0)
-				multithreadScopePriorProtection = prior;
-		}
-		multithread->Enter();
-	}
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = dim;
+		desc.Height = dim;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = format;
+		desc.SampleDesc = { 1, 0 };
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (unorderedAccess ? D3D11_BIND_UNORDERED_ACCESS : 0u);
+		auto texture = std::make_unique<Texture2D>(desc, name);
 
-	MultithreadScope::~MultithreadScope()
-	{
-		if (!multithread)
-			return;
-		multithread->Leave();
-		std::lock_guard lock(multithreadScopeMutex);
-		if (--multithreadScopeHolders == 0)
-			multithread->SetMultithreadProtected(multithreadScopePriorProtection);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = format;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+		texture->CreateSRV(srvDesc);
+
+		if (unorderedAccess) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = format;
+			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+			texture->CreateUAV(uavDesc);
+		}
+		return texture.release();
 	}
 
 	ID3D11ShaderResourceView* GetCurrentSceneDepthSRV(bool prefer16bit)
@@ -176,14 +188,17 @@ namespace Util
 	// Per-frame getters would otherwise retry a failed compile every frame.
 	namespace
 	{
-		std::mutex shaderCompileFailuresMutex;
-		std::unordered_set<std::string> shaderCompileFailures;
+		ShaderCompileFailures shaderCompileFailures;
 	}
 
 	void ClearShaderCompileFailures()
 	{
-		std::lock_guard lock(shaderCompileFailuresMutex);
-		shaderCompileFailures.clear();
+		shaderCompileFailures.Clear();
+	}
+
+	std::uint64_t GetShaderCompileFailureGeneration()
+	{
+		return shaderCompileFailures.Generation();
 	}
 
 	winrt::com_ptr<ID3DBlob> CompileShaderBlob(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
@@ -195,20 +210,16 @@ namespace Util
 			else
 				failureKey += std::format("|{}={}", i.first, i.second ? i.second : "");
 		}
-		{
-			std::lock_guard lock(shaderCompileFailuresMutex);
-			if (shaderCompileFailures.contains(failureKey))
-				return nullptr;
-		}
+		const auto generation = shaderCompileFailures.Begin(failureKey);
+		if (!generation)
+			return nullptr;
 		auto blob = globals::shaderCache->CompileStandaloneBlobCached(FilePath, Defines, ProgramType, Program);
-		if (!blob) {
-			std::lock_guard lock(shaderCompileFailuresMutex);
-			shaderCompileFailures.insert(failureKey);
-		}
+		if (!blob)
+			shaderCompileFailures.Record(std::move(failureKey), *generation);
 		return blob;
 	}
 
-	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
+	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** bytecode)
 	{
 		auto device = globals::d3d::device;
 		auto shaderBlob = CompileShaderBlob(FilePath, Defines, ProgramType, Program);
@@ -225,6 +236,10 @@ namespace Util
 		} else if (!_stricmp(ProgramType, "vs_5_0") || !_stricmp(ProgramType, "vs_4_0")) {
 			ID3D11VertexShader* shader = nullptr;
 			hr = device->CreateVertexShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
+			regShader = shader;
+		} else if (!_stricmp(ProgramType, "gs_5_0")) {
+			ID3D11GeometryShader* shader = nullptr;
+			hr = device->CreateGeometryShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
 			regShader = shader;
 		} else if (!_stricmp(ProgramType, "hs_5_0")) {
 			ID3D11HullShader* shader = nullptr;
@@ -247,6 +262,8 @@ namespace Util
 			return nullptr;
 		}
 		SetResourceName(regShader, "%s:%s", str.c_str(), Program);
+		if (bytecode)
+			*bytecode = shaderBlob.detach();
 		return regShader;
 	}
 
@@ -482,8 +499,11 @@ namespace Util
 		namespace fs = std::filesystem;
 
 		DirectX::ScratchImage cpuImage;
-		if (const auto hr = CaptureTexture(device, context, tex, cpuImage); FAILED(hr))
-			return hr;
+		{
+			const RendererLock lock(*globals::game::renderer);
+			if (const auto hr = CaptureTexture(device, context, tex, cpuImage); FAILED(hr))
+				return hr;
+		}
 
 		const auto parent = path.parent_path();
 		std::error_code ec;
@@ -518,6 +538,31 @@ namespace Util
 		}
 
 		return S_OK;
+	}
+
+	bool SaveBufferToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Buffer* buffer, const char* name)
+	{
+		if (!device || !context || !buffer || path.empty())
+			return false;
+
+		D3D11_BUFFER_DESC desc{};
+		buffer->GetDesc(&desc);
+		desc.Usage = D3D11_USAGE_STAGING;
+		desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		winrt::com_ptr<ID3D11Buffer> staging;
+		if (FAILED(device->CreateBuffer(&desc, nullptr, staging.put())))
+			return false;
+		Util::SetResourceName(staging.get(), "%s", name);
+		context->CopyResource(staging.get(), buffer);
+
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (FAILED(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped)))
+			return false;
+		std::ofstream file(path, std::ios::binary);
+		file.write(static_cast<const char*>(mapped.pData), desc.ByteWidth);
+		context->Unmap(staging.get(), 0);
+		return file.good();
 	}
 
 	HRESULT LoadTextureFromFile(ID3D11Device* device, const std::filesystem::path& path, ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSRV)

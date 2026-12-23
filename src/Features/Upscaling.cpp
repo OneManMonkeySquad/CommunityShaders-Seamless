@@ -44,7 +44,8 @@ namespace NR
 		skinToneStrength, hairToneStrength, eyeToneStrength, foliageToneStrength, landscapeToneStrength,
 		style, useAutoMask, pauseInCombat, regionOfInterest, regionOverlay, regionFit, regionGroup, regionFollowFoveation,
 		parallelEyes, allowUnverifiedRuntime, runtimeVariant, materialStrength, strengthSkin, strengthHair, strengthEyes, strengthFoliage, strengthLandscape, strengthCloth, strengthMetal,
-		strengthOther, strengthEdgeSoftness, showMaterialMap, materialMapMode, materialMapFilter,
+		strengthOther, strengthEdgeSoftness, structureSkin, structureHair, structureEyes, structureFoliage, structureLandscape, structureCloth, structureMetal, structureOther,
+		showMaterialMap, materialMapMode, materialMapFilter,
 		skipFrameReuse, skipFrameGapMode, skipFrameInterval, flatReuseInterval, flatReuseMaxTurnDegrees, flatReuseMaxMoveUnits, modelPreset, modelScale, peripheralCompressionPercent, modelGuidedUpsample, sbsEvaluate, modelVerify, mirrorEyes, crossEyeGain);
 }
 
@@ -630,6 +631,7 @@ namespace
 			{ "materialStrengthAvailable", status.materialStrengthAvailable },
 			{ "materialStrengthActive", status.materialStrengthActive },
 			{ "materialStrengthValues", status.materialStrength },
+			{ "materialStructureValues", status.materialStructure },
 			{ "materialEdgeSoftness", status.materialEdgeSoftness },
 			{ "showMaterialMap", upscaling->settings.neuralRenderingTuning.showMaterialMap },
 			{ "skipFrameReuse", upscaling->settings.neuralRenderingTuning.skipFrameReuse },
@@ -712,15 +714,15 @@ void Upscaling::OnRuntimeDisabled()
 void Upscaling::RegisterUxActions()
 {
 	FEATURE_COMMAND("applyFoveationPreset",
-		"Apply a named foveation crop preset (see openshaders.feature get shortName=Upscaling -> foveatedRender.CropPresets[].name, e.g. \"Center 75%\") -- the same code path as clicking the preset dropdown, including right-eye auto-mirror. Params: name (string).",
+		"Apply a named foveation crop preset (see openshaders.feature get shortName=Upscaling -> settings.foveatedRender.CropPresets[].name, e.g. \"Center 75%\") -- the same code path as clicking the preset dropdown, including right-eye auto-mirror. Params: name (string).",
 		[](Feature*, const json& args) {
 			const std::string name = args.value("name", std::string{});
 			if (!foveatedRender.subrectController.ApplyPresetByName(name))
 				logger::warn("[FOVEATED] applyFoveationPreset preset {} not found; not applied", json(name).dump());
 		});
 
-	FEATURE_RENDER_QUERY("runtimeUpgradeStatus",
-		"Runtime upscaler capability and actual dispatch status: available, confirmedProvider, selected, enabledAtBoot, lastFramePath, contextProvider, and unavailableReason. Availability requires a device query and successful context creation; lastFramePath stays pending until dispatch. Change fsr4RuntimeEnable through openshaders.feature and restart to apply the selection.",
+	FEATURE_QUERY("runtimeUpgradeStatus",
+		"Runtime upscaler capability and actual dispatch status: available, confirmedProvider, selected, enabledAtBoot, lastFramePath, contextProvider, and unavailableReason. Availability is checked only once FSR becomes the active upscaler and requires a device query and successful context creation; lastFramePath stays pending until dispatch. Non-AMD adapters use the host SDK unless an available upgrade was selected at boot. Change fsr4RuntimeEnable through openshaders.feature and restart to apply the selection.",
 		([](const Feature* self, const json&) -> json {
 			const auto& upscaling = *static_cast<const Upscaling*>(self);
 			const auto& runtime = upscaling.fidelityFX;
@@ -736,7 +738,7 @@ void Upscaling::RegisterUxActions()
 		}));
 
 	FEATURE_QUERY("neuralRenderingStatus",
-		"Neural Rendering state: the status line the settings panel shows, the failure latch, the accepted nvngx_dlssnr.dll version, render size and eyes, per-eye NGX result codes, and how many frames it has applied. context is which situation profile is in effect right now (normal or dialogue), dialogueOnly reports whether the normal profile is suspended (settings.neuralRenderingContexts.normal.run false), and dialogueOpen whether the dialogue menu is open right now, so kSuspended can mean dialogueOnly on with dialogueOpen false, or combatPause.paused. The opt-in settings.neuralRenderingTuning.pauseInCombat (default false, reported as pauseInCombat) suspends NR during player combat while ordinary upscaling continues. Combat and pause inputs are published by the main-thread update; every hook and eye shares one render-frame decision. combatPause reports paused, phase (Disabled, Ready, Combat, Cooldown, Unavailable), remainingMs, frame and sampled. Recovery requires three continuous seconds of peaceful, unpaused gameplay; menus interrupt a pending recovery but do not pause an already peaceful NR pass. Ready describes only the combat gate and does not clear a failure or another blocker. Set pauseInCombat through openshaders.feature settings, like the other tuning fields. Each situation has a profile at settings.neuralRenderingContexts.normal and settings.neuralRenderingContexts.dialogue with run (false suspends the pass), scope (0 same as normal, 1 everything, 2 skin hair and eyes, 3 skin hair eyes and foliage) overriding the material scope, and region (0 same as normal, 1 full frame) dropping the tracked-actor crop. Also the verdict for the runtime on disk as runtimeAvailability (Ready, Missing, UnsupportedVersion or UnvalidatedBuild), the version it found in runtimeVersion, why it was refused in runtimeDetail, and whether the pass would load it right now in runtimeLoadable -- developer mode loads a refused build outside a missing file. The material strength is reported as materialStrength (the saved switch at settings.neuralRenderingTuning.materialStrength), materialStrengthAvailable (the selected provider or source-resolution compositor has not lost material protection; a provider rejection does not disable the reduced-model compositor), materialStrengthActive (the last processed frame enabled material protection through the provider or source-resolution compositor), materialStrengthValues (the active strengths in NeuralRenderingCategory id order: None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal) and materialEdgeSoftness (the active edge-softness radius in pixels). Those strengths come from settings.neuralRenderingTuning.strengthSkin, strengthHair, strengthEyes, strengthFoliage, strengthLandscape, strengthCloth, strengthMetal and strengthOther, each 0 to 1, and the radius from strengthEdgeSoftness, 0 to 4 pixels. The material map debug view is settings.neuralRenderingTuning.showMaterialMap (reported here as showMaterialMap), with materialMapMode 0 for category colours or 1 for the strength ramp, and materialMapFilter a bitmask of the categories it draws (bit 0 None, 1 Skin, 2 Hair, 3 Eyes, 4 Foliage, 5 Landscape, 6 Cloth, 7 Metal; the low eight bits only, all on by default). allowUnverifiedRuntime (default false, settings.neuralRenderingTuning.allowUnverifiedRuntime) loads a 310.8.x or 310.9.x nvngx_dlssnr.dll outside the pinned builds (state UnvalidatedBuild) without developer mode; its output is unverified. settings.neuralRenderingTuning.runtimeVariant (empty by default) names a subfolder of the Streamline directory whose nvngx_dlssnr.dll to load instead of the one in the folder itself; changing it unloads the running runtime and loads the other, runtimeBuilds lists the default file and each subfolder build with its version and verdict (variant, version, availability, selected), and runtimeVersion, runtimeAvailability and runtimeDetail describe the selected build. settings.neuralRenderingTuning.modelPreset (0 the original 310.8 network, the default; 1 the newest, faster network a 310.9 runtime ships; ignored by a 310.8 runtime) is reported as modelPreset and recreates the model when changed. parallelEyes (default true, VR only) evaluates the second eye on a second compute queue; it falls back to one queue by itself. The crop NR last evaluated is reported in openshaders.feature diagnostics as neuralRegion and neuralActorBounds, with which sources chose it in neuralRegionSource (none, actor, fovea or both). Eye-staggered gain reuse is settings.neuralRenderingTuning.skipFrameReuse (VR only, off by default, on in the Performance profile), reported here as skipFrameReuse, with skipFrameReuseActive true only while it actually runs (false on flat or while frame generation is active); settings.neuralRenderingTuning.skipFrameGapMode (0 notify the model by doubling its motion, 1 reset the eye's history) is reported as skipFrameGapMode. settings.neuralRenderingTuning.crossEyeGain (default true; with the stagger) lets a reused pixel whose own earlier gain was rejected take the other eye's model gain of the same frame, and is reported as crossEyeGain. eyeReuse is per eye whether this frame reused its stored gain instead of running the model (left then right; both false on flat or with the stagger off), and modelFrames/reuseFrames count eye-evaluations and eye-reuses since startup, so one frame of a running stagger adds one to each. The model scale settings.neuralRenderingTuning.modelScale (0.25 to 1, default 1) runs the model below the eye size and upsamples its tone gain onto the eye; modelGuidedUpsample (default true) automatically uses normalized RGB guidance for supported reduced or compressed model grids. Its Improve low-resolution NR checkbox is developer-only; the saved master setting applies at every log level. The retired modelRgbGuidedUpsample field is ignored. Bilinear reconstruction is used with guidance off or when the optional RGB shader is unavailable. These fields are saved under settings.neuralRenderingTuning and reported here. modelReconstruction names the effective mode of lastAppliedFrame (native, bilinear or rgb_guided), and modelReconstructionFallback reports an unavailable optional shader. Both eyes use one frozen mode; mode changes reset history. Model Scale and Peripheral Compression are available without Developer Mode; Alternate eyes retains full-resolution evaluation. settings.neuralRenderingTuning.peripheralCompressionPercent (0 to 100, default 0, available without developer mode) compresses model sampling from the full-eye rectangular boundary inward independently of modelScale. It translates the existing rectangular NR crop into model coordinates and preserves the original source crop and feather during reconstruction; final foveated upscaling still fills and blends the whole view through its existing settings. No CSX visibility mask is used. Actor crops, calibration, Alternate eyes, mirrored-eye inputs and incompatible diagnostic routes retain ordinary sampling. peripheralCompressionPercent reports the selected amount; peripheralCompressionReason reports the last admission (disabled, active, unsupported_scope, invalid_geometry, insufficient_savings, footprint_limit, shader_unavailable or resource_unavailable), and modelWidth/modelHeight are the admitted per-eye model dimensions. Shader or optional preparation-resource failure falls back to the ordinary model scale. Resource failure is cached until Retry NR or a shader-cache clear; device removal follows the existing failure lifecycle. Both preparation and reconstruction use the same rectangular map on private per-eye textures, and mapping transitions reset temporal history. Material selection is applied at source resolution after gain reconstruction, including compression-only model grids. settings.neuralRenderingTuning.sbsEvaluate (developer mode and VR only, off by default) evaluates both eyes as one side-by-side image on a single instance, which takes precedence over the stagger and combines with the model scale. With a model scale, peripheral compression or sbsEvaluate on, modelVerify also evaluates each eye alone at full size every frame so a verify capture can compare the two, and mirrorEyes feeds eye 0's inputs to both eyes; both are developer-only measurement aids. capability is what the runtime reports about itself at its last creation: queried (a creation has read it), available and needsUpdatedDriver (each meaningful only when its reportsAvailability or reportsDriver is true, since the populated parameter block may not carry them), minDriverMajor, minDriverMinor, optimizationLevel and developmentBranch (each null when the runtime does not report it), and hasMemory with memoryBytes (the model allocation, when the runtime answers its stats callback). Params: none.",
+		"Neural Rendering state: the status line the settings panel shows, the failure latch, the accepted nvngx_dlssnr.dll version, render size and eyes, per-eye NGX result codes, and how many frames it has applied. context is which situation profile is in effect right now (normal or dialogue), dialogueOnly reports whether the normal profile is suspended (settings.neuralRenderingContexts.normal.run false), and dialogueOpen whether the dialogue menu is open right now, so kSuspended can mean dialogueOnly on with dialogueOpen false, or combatPause.paused. The opt-in settings.neuralRenderingTuning.pauseInCombat (default false, reported as pauseInCombat) suspends NR during player combat while ordinary upscaling continues. Combat and pause inputs are published by the main-thread update; every hook and eye shares one render-frame decision. combatPause reports paused, phase (Disabled, Ready, Combat, Cooldown, Unavailable), remainingMs, frame and sampled. Recovery requires three continuous seconds of peaceful, unpaused gameplay; menus interrupt a pending recovery but do not pause an already peaceful NR pass. Ready describes only the combat gate and does not clear a failure or another blocker. Set pauseInCombat through openshaders.feature settings, like the other tuning fields. Each situation has a profile at settings.neuralRenderingContexts.normal and settings.neuralRenderingContexts.dialogue with run (false suspends the pass), scope (0 same as normal, 1 everything, 2 skin hair and eyes, 3 skin hair eyes and foliage) overriding the material scope, and region (0 same as normal, 1 full frame) dropping the tracked-actor crop. Also the verdict for the runtime on disk as runtimeAvailability (Ready, Missing, UnsupportedVersion or UnvalidatedBuild), the version it found in runtimeVersion, why it was refused in runtimeDetail, and whether the pass would load it right now in runtimeLoadable -- developer mode loads a refused build outside a missing file. The material strength is reported as materialStrength (the saved switch at settings.neuralRenderingTuning.materialStrength), materialStrengthAvailable (the selected provider or source-resolution compositor has not lost material protection; a provider rejection does not disable the reduced-model compositor), materialStrengthActive (the last processed frame enabled material protection through the provider or source-resolution compositor), materialStrengthValues (the active strengths in NeuralRenderingCategory id order: None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal), materialStructureValues (the active structure strengths in the same order) and materialEdgeSoftness (the active edge-softness radius in pixels). Those strengths come from settings.neuralRenderingTuning.strengthSkin, strengthHair, strengthEyes, strengthFoliage, strengthLandscape, strengthCloth, strengthMetal and strengthOther, each 0 to 1, and the structure strengths from structureSkin, structureHair, structureEyes, structureFoliage, structureLandscape, structureCloth, structureMetal and structureOther, each 0 to 1 and applied at full model size only, and the radius from strengthEdgeSoftness, 0 to 4 pixels. The material map debug view is settings.neuralRenderingTuning.showMaterialMap (reported here as showMaterialMap), with materialMapMode 0 for category colours or 1 for the strength ramp, and materialMapFilter a bitmask of the categories it draws (bit 0 None, 1 Skin, 2 Hair, 3 Eyes, 4 Foliage, 5 Landscape, 6 Cloth, 7 Metal; the low eight bits only, all on by default). allowUnverifiedRuntime (default false, settings.neuralRenderingTuning.allowUnverifiedRuntime) loads a 310.8.x or 310.9.x nvngx_dlssnr.dll outside the pinned builds (state UnvalidatedBuild) without developer mode; its output is unverified. settings.neuralRenderingTuning.runtimeVariant (empty by default) names a subfolder of the Streamline directory whose nvngx_dlssnr.dll to load instead of the one in the folder itself; changing it unloads the running runtime and loads the other, runtimeBuilds lists the default file and each subfolder build with its version and verdict (variant, version, availability, selected), and runtimeVersion, runtimeAvailability and runtimeDetail describe the selected build. settings.neuralRenderingTuning.modelPreset (0 the original 310.8 network, the default; 1 the newest, faster network a 310.9 runtime ships; ignored by a 310.8 runtime) is reported as modelPreset and recreates the model when changed. parallelEyes (default true, VR only) evaluates the second eye on a second compute queue; it falls back to one queue by itself. The crop NR last evaluated is reported in openshaders.feature diagnostics as neuralRegion and neuralActorBounds, with which sources chose it in neuralRegionSource (none, actor, fovea or both). Eye-staggered gain reuse is settings.neuralRenderingTuning.skipFrameReuse (VR only, off by default, on in the Performance profile), reported here as skipFrameReuse, with skipFrameReuseActive true only while it actually runs (false on flat or while frame generation is active); settings.neuralRenderingTuning.skipFrameGapMode (0 notify the model by doubling its motion, 1 reset the eye's history) is reported as skipFrameGapMode. settings.neuralRenderingTuning.crossEyeGain (default true; with the stagger) lets a reused pixel whose own earlier gain was rejected take the other eye's model gain of the same frame, and is reported as crossEyeGain. eyeReuse is per eye whether this frame reused its stored gain instead of running the model (left then right; both false on flat or with the stagger off), and modelFrames/reuseFrames count eye-evaluations and eye-reuses since startup, so one frame of a running stagger adds one to each. The model scale settings.neuralRenderingTuning.modelScale (0.25 to 1, default 1) runs the model below the eye size and upsamples its tone gain onto the eye; modelGuidedUpsample (default true) automatically uses normalized RGB guidance for supported reduced or compressed model grids. Its Improve low-resolution NR checkbox is developer-only; the saved master setting applies at every log level. The retired modelRgbGuidedUpsample field is ignored. Bilinear reconstruction is used with guidance off or when the optional RGB shader is unavailable. These fields are saved under settings.neuralRenderingTuning and reported here. modelReconstruction names the effective mode of lastAppliedFrame (native, bilinear or rgb_guided), and modelReconstructionFallback reports an unavailable optional shader. Both eyes use one frozen mode; mode changes reset history. Model Scale and Peripheral Compression are available without Developer Mode; Alternate eyes retains full-resolution evaluation. settings.neuralRenderingTuning.peripheralCompressionPercent (0 to 100, default 0, available without developer mode) compresses model sampling from the full-eye rectangular boundary inward independently of modelScale. It translates the existing rectangular NR crop into model coordinates and preserves the original source crop and feather during reconstruction; final foveated upscaling still fills and blends the whole view through its existing settings. No CSX visibility mask is used. Actor crops, calibration, Alternate eyes, mirrored-eye inputs and incompatible diagnostic routes retain ordinary sampling. peripheralCompressionPercent reports the selected amount; peripheralCompressionReason reports the last admission (disabled, active, unsupported_scope, invalid_geometry, insufficient_savings, footprint_limit, shader_unavailable or resource_unavailable), and modelWidth/modelHeight are the admitted per-eye model dimensions. Shader or optional preparation-resource failure falls back to the ordinary model scale. Resource failure is cached until Retry NR or a shader-cache clear; device removal follows the existing failure lifecycle. Both preparation and reconstruction use the same rectangular map on private per-eye textures, and mapping transitions reset temporal history. Material selection is applied at source resolution after gain reconstruction, including compression-only model grids. settings.neuralRenderingTuning.sbsEvaluate (developer mode and VR only, off by default) evaluates both eyes as one side-by-side image on a single instance, which takes precedence over the stagger and combines with the model scale. With a model scale, peripheral compression or sbsEvaluate on, modelVerify also evaluates each eye alone at full size every frame so a verify capture can compare the two, and mirrorEyes feeds eye 0's inputs to both eyes; both are developer-only measurement aids. capability is what the runtime reports about itself at its last creation: queried (a creation has read it), available and needsUpdatedDriver (each meaningful only when its reportsAvailability or reportsDriver is true, since the populated parameter block may not carry them), minDriverMajor, minDriverMinor, optimizationLevel and developmentBranch (each null when the runtime does not report it), and hasMemory with memoryBytes (the model allocation, when the runtime answers its stats callback). Params: none.",
 		NeuralRenderingStatus);
 
 	FEATURE_QUERY("gazeStatus",
@@ -764,7 +766,7 @@ void Upscaling::RegisterUxActions()
 		CaptureNeuralRendering);
 
 	FEATURE_COMMAND("calibrateNeuralCrop",
-		"Start the Neural Rendering crop cost sweep: centred crops of shrinking area are forced for about half a minute over four passes while NREvaluate GPU time is measured, and the result (per-step best low-percentile times, stability ratio, floor, and the largest crop still within 5% of the floor) appears under neuralCalibration in openshaders.feature diagnostics. Fails if frame generation is active or Neural Rendering is not running. Params: none.",
+		"Start the Neural Rendering crop cost sweep: centred crops of shrinking area are forced for about half a minute over four passes while NREvaluate GPU time is measured, and the result (per-step best low-percentile times, stability ratio, floor, and the largest crop still within 5% of the floor) appears under neuralCalibration in openshaders.feature diagnostics. Fails if frame generation is active, Model Scale is below 1, or Neural Rendering is not running. Params: none.",
 		CalibrateNeuralCrop);
 }
 
@@ -993,9 +995,8 @@ void Upscaling::DrawFrameGenerationSettings()
 {
 	ImGui::PushTextWrapPos(0.0f);
 
-	bool fgEnabled = settings.frameGenerationMode != 0;
-	if (ImGui::Checkbox(T(TKEY("frame_generation"), "Frame Generation"), &fgEnabled))
-		settings.frameGenerationMode = fgEnabled ? 1 : 0;
+	Util::CheckboxFlag(T(TKEY("frame_generation"), "Frame Generation"), settings.frameGenerationMode);
+	const bool fgEnabled = settings.frameGenerationMode != 0;
 	Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::frameGenerationMode,
 		T(TKEY("frame_generation_tooltip"),
 			"Enable frame generation for smoother motion. Uses AMD FSR unless NVIDIA DLSS-G is selected and available.\n"
@@ -1030,9 +1031,7 @@ void Upscaling::DrawFrameGenerationSettings()
 					"Saved to the driver profile for Skyrim, replacing an NVIDIA App DLSS-G model override."));
 		}
 
-		bool fgForce = settings.frameGenerationForceEnable != 0;
-		if (ImGui::Checkbox(T(TKEY("force_enable_frame_generation"), "Allow frame generation below 120 Hz"), &fgForce))
-			settings.frameGenerationForceEnable = fgForce ? 1 : 0;
+		Util::CheckboxFlag(T(TKEY("force_enable_frame_generation"), "Allow frame generation below 120 Hz"), settings.frameGenerationForceEnable);
 		Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::frameGenerationForceEnable,
 			T(TKEY("force_enable_frame_generation_tooltip"),
 				"Bypass the high-refresh-rate monitor check so Frame Generation can run on lower-Hz\n"
@@ -1098,9 +1097,7 @@ void Upscaling::DrawFrameGenerationSettings()
 			Util::Text::WrappedWarning("%s", T(TKEY("fg_dlssg_unavailable"), "DLSS-G is unavailable this session; AMD FSR is in use."));
 		ImGui::Text("%s", T(TKEY("fsr_frame_gen_fixed_multiplier"), "AMD FSR Frame Generation: Fixed 2x"));
 
-		bool flEnabled = settings.frameLimitMode != 0;
-		if (ImGui::Checkbox(T(TKEY("frame_limit_vrr"), "Limit FPS to display refresh rate"), &flEnabled))
-			settings.frameLimitMode = flEnabled ? 1 : 0;
+		Util::CheckboxFlag(T(TKEY("frame_limit_vrr"), "Limit FPS to display refresh rate"), settings.frameLimitMode);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T(TKEY("fg_fsr_frame_limit_tooltip"),
 				"Caps FSR's total FPS to the display refresh rate.\n"
@@ -1358,10 +1355,11 @@ void Upscaling::LoadSettings(json& o_json)
 	// Missing schema fields take the current default during deserialization, so legacy settings need an explicit migration version.
 	const bool hadFsr4SchemaVersion = o_json.contains("fsr4RuntimeSelectionSchemaVersion");
 	const uint previousDLSSGPreset = settings.dlssgPreset;
+	const auto previousTuning = settings.neuralRenderingTuning;
 	settings = o_json;
 	settings.neuralRenderingTuning.Sanitize();
 	settings.neuralRenderingContexts.Sanitize();
-	neuralRendering.ResetHistory();
+	neuralRendering.OnTuningReplaced(previousTuning, settings.neuralRenderingTuning);
 	if (!hadFsr4SchemaVersion)
 		settings.fsr4RuntimeSelectionSchemaVersion = 0;
 	if (settings.fsr4RuntimeSelectionSchemaVersion < kFsr4RuntimeSelectionSchemaVersion) {
@@ -1440,9 +1438,10 @@ void Upscaling::LoadSettings(json& o_json)
 void Upscaling::RestoreDefaultSettings()
 {
 	const uint previousDLSSGPreset = settings.dlssgPreset;
+	const auto previousTuning = settings.neuralRenderingTuning;
 	settings = {};
 	SyncDLSSGPresetDriverProfile(previousDLSSGPreset);
-	neuralRendering.ResetHistory();
+	neuralRendering.OnTuningReplaced(previousTuning, settings.neuralRenderingTuning);
 	foveatedRender.RestoreDefaultSettings();
 	ApplyOpenCompositeUpscalingBlocker(true);
 }
@@ -1566,18 +1565,13 @@ struct FaceGen_CopyRenderTarget
 {
 	static RE::NiTexture::RendererData* thunk(RE::BSGraphics::Renderer* a_renderer, RE::RENDER_TARGET a_target, D3D11_USAGE a_usage)
 	{
-		auto source = a_renderer->GetRuntimeData().renderTargets[a_target].texture;
+		auto source = REX::W32::AsReal(a_renderer->GetRuntimeData().renderTargets[a_target].texture);
 		if (!source) {
 			logger::error("[Upscaling] FaceGen texture copy skipped: missing source render target");
 			return nullptr;
 		}
 
-		// The render target manager is inline, while CommonLib's getter dereferences it.
-		static REL::Relocation<RE::BSGraphics::RenderTargetManager*> renderTargetManager{ REL::RelocationID(524970, 411451) };
-		constexpr size_t kVRRenderTargetPropertiesSize = 0x28;
-		const size_t propertyStride = globals::game::isVR ? kVRRenderTargetPropertiesSize : sizeof(RE::BSGraphics::RenderTargetProperties);
-		const auto& properties = *reinterpret_cast<const RE::BSGraphics::RenderTargetProperties*>(
-			renderTargetManager.address() + static_cast<size_t>(a_target) * propertyStride);
+		const auto& properties = RE::BSGraphics::RenderTargetManager::GetSingleton()->GetRenderTargetProperties(static_cast<std::uint32_t>(a_target));
 		using CreateTexture = RE::NiTexture::RendererData*(RE::BSGraphics::Renderer*, uint32_t, uint32_t, const void*, D3D11_USAGE, DXGI_FORMAT, bool);
 		static REL::Relocation<CreateTexture> createTexture{ REL::VariantID(75511, 77303, 0xDBFCF0) };
 		auto texture = createTexture(a_renderer, properties.width, properties.height, nullptr, a_usage, DXGI_FORMAT_R8G8B8A8_UNORM, false);
@@ -1917,8 +1911,12 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 					}
 				}
 			}
-			if (a_upscalemethod == UpscaleMethod::kFSR)
+			if (a_upscalemethod == UpscaleMethod::kFSR) {
+				// The probe creates a D3D12 device, so only FSR users may reach it.
+				const auto displaySize = perfMode.IsHookActive() ? perfMode.GetDisplayScreenSize() : globals::state->screenSize;
+				fidelityFX.ProbeRuntimeUpscalerUpgrade(static_cast<uint32_t>(Util::EyeWidth(displaySize.x)), static_cast<uint32_t>(displaySize.y));
 				fidelityFX.CreateFSRResources();
+			}
 		}
 
 		// Create new upscaling method resources
@@ -2439,9 +2437,6 @@ void Upscaling::SetupResources()
 		return;
 	}
 
-	const auto displaySize = perfMode.IsHookActive() ? perfMode.GetDisplayScreenSize() : globals::state->screenSize;
-	fidelityFX.ProbeRuntimeUpscalerUpgrade(static_cast<uint32_t>(Util::EyeWidth(displaySize.x)), static_cast<uint32_t>(displaySize.y));
-
 	QueryPerformanceFrequency(&qpf);
 
 	auto renderer = globals::game::renderer;
@@ -2652,8 +2647,6 @@ void Upscaling::PostDisplay()
 
 	if (d3d12SwapChainActive)
 		globals::features::hdrDisplay.SetUIBuffer();
-
-	globals::state->UpdateSharedData(false, false);
 }
 
 void Upscaling::TimerSleepQPC(int64_t targetQPC, int64_t frequency)
@@ -3653,12 +3646,8 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 	upscaling.neuralRendering.DrawBeforeUpscaling(upscaling.loaded && upscaling.settings.neuralRenderingEnabled, upscaling.settings.neuralRenderingContexts, upscaling.settings.neuralRenderingTuning, uint32_t(a_target), nrRenderSize);
 	upscaling.neuralRendering.CaptureBeforeUpscaling();
 
-	upscaling.frameGenerationPrepared = false;
-	if (upscaling.ShouldPrepareFrameGeneration()) {
-		if (postProcessing.loaded)
-			postProcessing.ClearBorderMotionVectorsForFrameGen();
-		upscaling.frameGenerationPrepared = upscaling.CopySharedD3D12Resources();
-	}
+	const bool prepareFrameGeneration = upscaling.ShouldPrepareFrameGeneration();
+	upscaling.frameGenerationPrepared = prepareFrameGeneration && upscaling.CopySharedD3D12Resources();
 
 	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA) {
 		upscaling.PerformUpscaling();

@@ -4,7 +4,10 @@
 #include <cmath>
 
 #include "Features/Wind/Trees/TreeWindPatcher.h"
+#include "Features/Wind/WindStorm.h"
 #include "Globals.h"
+#include "Utils/Game.h"
+#include "Utils/WeatherStorm.h"
 
 namespace
 {
@@ -19,6 +22,14 @@ namespace
 		       std::isfinite(a_source.decayTime) && std::isfinite(a_source.collisionRadius) &&
 		       std::isfinite(a_source.sideSpreadTangent) && std::isfinite(a_source.sideStrength) &&
 		       std::isfinite(a_source.verticalScale) && std::isfinite(a_source.falloffWidth);
+	}
+
+	float GetSkyStorminess(const RE::Sky* a_sky)
+	{
+		// Interiors keep the last exterior weather, so only a full sky counts.
+		if (!a_sky || a_sky->mode.get() != RE::Sky::Mode::kFull)
+			return 0.0f;
+		return Util::WeatherStorm::Of(*a_sky);
 	}
 
 	struct WindSelection
@@ -70,14 +81,30 @@ namespace
 	}
 }
 
+void Wind::UpdateStorminess(float a_frameTime)
+{
+	// The tree wind test holds the weather it captured.
+	if (runtimeState.treeWindTest.enabled)
+		return;
+	const float target = GetSkyStorminess(globals::game::sky);
+	windStorminess = snapWindStorminess ? target : WindStorm::Approach(windStorminess, target, a_frameTime);
+	snapWindStorminess = false;
+}
+
 void Wind::Reset()
 {
-	windFieldTuning.gustAmplitude = GetEffectiveWindGustAmplitude();
+	const bool gamePaused = globals::game::ui && globals::game::ui->GameIsPaused();
+	const float frameTime = gamePaused ? 0.0f : std::max(RE::GetSecondsSinceLastFrame(), 0.0f);
+	UpdateStorminess(frameTime);
+	const float storm = windStorminess * settings.windFieldStormStrength;
+	const auto gusts = WindStorm::ShapeGusts({ settings.windFieldGustCoverage, GetEffectiveWindGustAmplitude() }, storm);
+	// The test amplitude was captured with the storm gain already applied.
+	windFieldTuning.gustAmplitude = runtimeState.treeWindTest.enabled ? GetEffectiveWindGustAmplitude() : gusts.amplitude;
 	windFieldTuning.gustScale = GetEffectiveWindGustScale();
 	windFieldTuning.frontAspectRatio =
 		settings.windFieldGustCrosswindScale / windFieldTuning.gustScale;
 	windFieldTuning.gustAdvectionMultiplier = GetEffectiveWindGustAdvectionMultiplier();
-	const float gustThreshold = 1.0f - settings.windFieldGustCoverage;
+	const float gustThreshold = 1.0f - gusts.coverage;
 	const float gustHalfSoftness = settings.windFieldGustEdgeSoftness * 0.5f;
 	windFieldTuning.contrastLow = std::clamp(gustThreshold - gustHalfSoftness, 0.0f, 1.0f);
 	windFieldTuning.contrastHigh = std::clamp(gustThreshold + gustHalfSoftness, 0.0f, 1.0f);
@@ -86,15 +113,20 @@ void Wind::Reset()
 	                                         0.0f;
 	windFieldTuning.distortionScale = settings.windFieldGustDistortionScale;
 	windFieldTuning.distortionSpeed = settings.windFieldGustDistortionSpeed;
-	const bool gamePaused = globals::game::ui && globals::game::ui->GameIsPaused();
-	const float frameTime = gamePaused ? 0.0f : std::max(RE::GetSecondsSinceLastFrame(), 0.0f);
 	UpdateWindEffects(frameTime);
 	AdvanceWindHistory(frameTime);
 	UpdateWeatherWind();
+	UpdateStormShift();
 	const float3 fallbackDirection =
-		windFieldHasPreviousSample ? windFieldCurrent.direction : float3{ 1.0f, 0.0f, 0.0f };
+		windFieldHasPreviousSample ? WindField::GetPatternAxis(windFieldCurrent) : float3{ 1.0f, 0.0f, 0.0f };
 	const auto selectedWind = SelectWind(*this, ambientWindVelocity, fallbackDirection);
 	UpdateWindField(selectedWind.direction, selectedWind.speed, frameTime);
+	windCameraGust = 0.0f;
+	if (settings.precipitationGust > 0.0f && globals::game::shadowState) {
+		const auto eye = Util::GetAverageEyePosition();
+		windCameraGust = std::clamp(SampleWind(float3{ eye.x, eye.y, eye.z }).ambientGust, 0.0f, 1.0f);
+	}
+	AdvanceGrassStormPhase();
 	PublishWindState();
 }
 
@@ -145,8 +177,8 @@ void Wind::UpdateWindField(const float3& a_direction, float a_speed, float a_fra
 		windFieldHasPreviousSample = true;
 	} else {
 		constexpr float kOneDegreeDirectionChangeCosine = 0.9998477f;
-		const float directionDot = windFieldCurrent.direction.x * a_direction.x +
-		                           windFieldCurrent.direction.y * a_direction.y;
+		const float3 patternAxis = WindField::GetPatternAxis(windFieldCurrent);
+		const float directionDot = patternAxis.x * a_direction.x + patternAxis.y * a_direction.y;
 		if (!windFieldTransitionActive && directionDot < kOneDegreeDirectionChangeCosine) {
 			windFieldTransition = windFieldCurrent;
 			previousWindFieldTransition = previousWindFieldCurrent;
@@ -157,9 +189,11 @@ void Wind::UpdateWindField(const float3& a_direction, float a_speed, float a_fra
 		}
 	}
 	WindField::SetFieldSpeed(windFieldCurrent, a_speed);
+	ApplyStormShift(windFieldCurrent);
 	WindField::AdvanceField(windFieldCurrent, windFieldTravelDelta);
 	if (windFieldTransitionActive) {
 		WindField::SetFieldSpeed(windFieldTransition, a_speed);
+		ApplyStormShift(windFieldTransition);
 		WindField::AdvanceField(windFieldTransition, windFieldTravelDelta);
 		windFieldTransitionElapsed += a_frameTime;
 		const float configuredTransitionDuration = settings.windFieldDirectionTransitionDuration;
@@ -283,6 +317,20 @@ void Wind::PublishWindState() noexcept
 	publishedWindState.current = windFieldCurrent;
 	publishedWindState.transition = windFieldTransition;
 	publishedWindState.transitionBlend = windFieldTransitionBlend;
+	{
+		auto& precipitation = publishedWindState.precipitation;
+		const float3 axis = WindField::GetPatternAxis(windFieldCurrent);
+		const float cosine = std::cos(windShiftRaw.angle);
+		const float sine = std::sin(windShiftRaw.angle);
+		precipitation.shifts = windShiftActive;
+		precipitation.gustPush = settings.precipitationGust > 0.0f;
+		precipitation.precipitationGust = settings.precipitationGust;
+		precipitation.shiftAngle = windShiftRaw.angle;
+		precipitation.shiftSpeedScale = windShiftRaw.speedScale;
+		precipitation.shiftDirection = float2{ axis.x * cosine - axis.y * sine, axis.x * sine + axis.y * cosine };
+		precipitation.weatherSpeed = windWeatherSpeed;
+		precipitation.cameraGust = windCameraGust;
+	}
 	publishedWindState.transientCount = activeTransientWindImpulseCount;
 	std::copy_n(transientWindImpulses.begin(), activeTransientWindImpulseCount,
 		publishedWindState.transients.begin());
@@ -369,11 +417,16 @@ void Wind::QueueTransientWindImpulse(const WindField::TransientWindSource& a_imp
 		TransientWindSourcePriority::Wingbeat);
 }
 
+void Wind::SetTransientWindSourceObserver(TransientWindSourceObserver a_observer) noexcept
+{
+	transientWindSourceObserver.store(a_observer, std::memory_order_release);
+}
+
 void Wind::QueueTransientWindSource(const WindField::TransientWindSource& a_source,
 	TransientWindSourceOwner a_owner, TransientWindSourcePriority a_priority,
 	TransientWindPhysics a_physics)
 {
-	std::lock_guard lock(transientWindImpulseMutex);
+	std::unique_lock lock(transientWindImpulseMutex);
 	pendingTransientWindSources.push_back({ a_source, a_owner, a_priority, ++transientWindSourceSequence, a_physics });
 	if (pendingTransientWindSources.size() > WindField::kTransientImpulseCapacity) {
 		const auto leastImportant = std::ranges::min_element(
@@ -384,6 +437,9 @@ void Wind::QueueTransientWindSource(const WindField::TransientWindSource& a_sour
 			});
 		pendingTransientWindSources.erase(leastImportant);
 	}
+	lock.unlock();
+	if (const auto observer = transientWindSourceObserver.load(std::memory_order_acquire))
+		observer(a_source, a_owner);
 }
 
 void Wind::SetAttachedTransientWindSources(TransientWindSourceOwner a_owner,

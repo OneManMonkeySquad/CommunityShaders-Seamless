@@ -5,6 +5,7 @@
 #include <d3d11.h>
 
 #include <atomic>
+#include <d3d11.h>
 
 struct CloudShadows;
 struct CloudRelight;
@@ -12,19 +13,21 @@ struct ProceduralSun;
 struct DynamicCubemaps;
 struct VolumetricShadows;
 struct LODShadows;
+struct ExtendedHorizon;
 struct ExtendedMaterials;
 struct GrassCollision;
 struct GrassLighting;
 struct FoliageLighting;
 struct GrassOptimizations;
 struct HairSpecular;
-struct HorizonFix;
 struct IBL;
 struct LightLimitFix;
 struct LinearLighting;
 struct LODBlending;
 struct InteriorSun;
 struct FurShells;
+struct DetailMaps;
+struct PhysicalSky;
 struct RainRefraction;
 struct ScreenSpaceGI;
 struct ScreenSpaceShadows;
@@ -40,9 +43,14 @@ struct UnifiedWater;
 struct VanillaFresnel;
 struct VolumetricLighting;
 struct VR;
+class ViewAtmosphere;
 struct WaterEffects;
 struct SceneSelector;
 struct PerformanceOverlay;
+struct ScreenSpacePhysicalParticlesFeature;
+struct PhysicalBlood;
+struct PhysicalLeaves;
+struct PhysicalSnow;
 struct WetnessEffects;
 struct ExtendedTranslucency;
 struct Upscaling;
@@ -50,9 +58,7 @@ class Profiler;
 struct CSEditor;
 struct CSUtility;
 struct Wind;
-#if defined(ENABLE_EFFECTS11)
 struct Effects11;
-#endif
 struct ExponentialHeightFog;
 struct HDRDisplay;
 struct PostProcessing;
@@ -72,6 +78,7 @@ class RenderDoc;
 class RemoteControl;
 class Menu;
 class SceneSettingsManager;
+class TerrainHeightMap;
 class HiZPyramid;
 
 namespace SIE
@@ -122,19 +129,21 @@ namespace globals
 		extern DynamicCubemaps dynamicCubemaps;
 		extern VolumetricShadows volumetricShadows;
 		extern LODShadows lodShadows;
+		extern ExtendedHorizon extendedHorizon;
 		extern ExtendedMaterials extendedMaterials;
 		extern GrassCollision grassCollision;
 		extern GrassLighting grassLighting;
 		extern FoliageLighting foliageLighting;
 		extern GrassOptimizations grassOptimizations;
 		extern HairSpecular hairSpecular;
-		extern HorizonFix horizonFix;
 		extern IBL ibl;
 		extern LightLimitFix lightLimitFix;
 		extern LinearLighting linearLighting;
 		extern LODBlending lodBlending;
 		extern InteriorSun interiorSun;
 		extern FurShells furShells;
+		extern DetailMaps detailMaps;
+		extern PhysicalSky physicalSky;
 		extern RainRefraction rainRefraction;
 		extern ScreenSpaceGI screenSpaceGI;
 		extern ScreenSpaceShadows screenSpaceShadows;
@@ -150,16 +159,19 @@ namespace globals
 		extern VanillaFresnel vanillaFresnel;
 		extern VolumetricLighting volumetricLighting;
 		extern VR vr;
+		extern ViewAtmosphere viewAtmosphere;
 		extern WaterEffects waterEffects;
 		extern SceneSelector sceneSelector;
 		extern PerformanceOverlay performanceOverlay;
+		extern ScreenSpacePhysicalParticlesFeature screenSpacePhysicalParticles;
+		extern PhysicalBlood physicalBlood;
+		extern PhysicalLeaves physicalLeaves;
+		extern PhysicalSnow physicalSnow;
 		extern WetnessEffects wetnessEffects;
 		extern ExtendedTranslucency extendedTranslucency;
 		extern Upscaling upscaling;
 		extern HDRDisplay hdrDisplay;
-#if defined(ENABLE_EFFECTS11)
 		extern Effects11 effects11;
-#endif
 		extern DeveloperTools developerTools;
 		// Developer Tools components, not features: driven by developerTools.
 		extern RenderDoc renderDoc;
@@ -322,7 +334,7 @@ namespace globals
 
 		extern RE::BSGraphics::PixelShader** currentPixelShader;
 		extern RE::BSGraphics::VertexShader** currentVertexShader;
-		extern REX::EnumSet<RE::BSGraphics::ShaderFlags, uint32_t>* stateUpdateFlags;
+		extern REX::TEnumSet<RE::BSGraphics::ShaderFlags, uint32_t>* stateUpdateFlags;
 
 		extern RE::Setting* bEnableLandFade;
 		extern RE::Setting* bShadowsOnGrass;
@@ -358,6 +370,7 @@ namespace globals
 	extern Menu* menu;
 	extern SIE::ShaderCache* shaderCache;
 	extern Profiler* profiler;
+	extern TerrainHeightMap* terrainHeightMap;
 	extern HiZPyramid* hiZPyramid;
 	extern SceneSettingsManager* sceneSettingsManager;
 

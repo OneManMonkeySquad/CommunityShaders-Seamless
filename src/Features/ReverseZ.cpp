@@ -4,6 +4,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
+#include "Utils/IsolatedContextState.h"
 #include "Utils/LazyShader.h"
 #include "Utils/UI.h"
 
@@ -14,12 +15,8 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <span>
 #include <unordered_map>
 #include <unordered_set>
-
-// C4324: CameraStateEntry embeds the alignas(16) ViewData.
-#pragma warning(disable: 4324)
 
 #define I18N_KEY_PREFIX "feature.reverse_z."
 
@@ -44,22 +41,6 @@ namespace
 
 	constexpr DXGI_FORMAT kStandardDepthTypeless = DXGI_FORMAT_R24G8_TYPELESS;
 	constexpr DXGI_FORMAT kFloatDepthTypeless = DXGI_FORMAT_R32G8X24_TYPELESS;
-
-	// Flat layout of the entry BSGraphics::State::BuildCameraStateData fills. ViewData is
-	// alignas(16), so it lands at +0x10 after the NiCamera pointer, not at +0x08.
-	struct CameraStateEntry
-	{
-		RE::NiCamera* referenceCamera;
-		RE::BSGraphics::ViewData viewData;
-	};
-
-	// VR layout of the same entry: one ViewData per eye, which a universal CommonLib build compiles out.
-	struct CameraStateEntryVR
-	{
-		RE::NiCamera* referenceCamera;
-		RE::BSTArray<RE::BSGraphics::ViewData> viewData;
-	};
-	static_assert(offsetof(CameraStateEntryVR, viewData) == 0x08);
 
 	std::shared_mutex g_viewMutex;
 	struct ViewVerdict
@@ -99,30 +80,14 @@ namespace
 	};
 	std::unordered_map<ID3D11RasterizerState*, ReversedRasterState> g_reversedRasterStates;
 
-	winrt::com_ptr<ID3D11DepthStencilState> g_requestedState;
-	ID3D11DepthStencilState* g_boundState = nullptr;
-	UINT g_requestedStencilRef = 0;
-	winrt::com_ptr<ID3D11RasterizerState> g_requestedRasterState;
-	ID3D11RasterizerState* g_boundRasterState = nullptr;
-	bool g_reverseTargetBound = false;
+	using Util::ScopedContextStateSwap;
+
 	bool g_projectionReversed = false;
 	std::atomic<bool> g_reversalActive{ false };
 
-	D3D11_VIEWPORT g_requestedViewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
-	D3D11_VIEWPORT g_mappedViewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
-	UINT g_requestedViewportCount = 0;
-
 	bool ShouldFlip()
 	{
-		return g_reverseTargetBound && g_projectionReversed;
-	}
-
-	D3D11_VIEWPORT MirrorViewportDepth(const D3D11_VIEWPORT& a_viewport)
-	{
-		D3D11_VIEWPORT mirrored = a_viewport;
-		mirrored.MinDepth = 1.0f - a_viewport.MaxDepth;
-		mirrored.MaxDepth = 1.0f - a_viewport.MinDepth;
-		return mirrored;
+		return ScopedContextStateSwap::Bindings().reverseTargetBound && g_projectionReversed;
 	}
 
 	DXGI_FORMAT ToFloatDepthFormat(DXGI_FORMAT a_format)
@@ -650,15 +615,9 @@ void ReverseZ::ApplyReverseProjection(void* a_cameraStateEntry, const RE::NiCame
 	if (a_camera != RE::Main::WorldRootCamera())
 		return;
 
-	std::span<RE::BSGraphics::ViewData> eyes;
-	if (globals::game::isVR) {
-		auto& vrEyes = static_cast<CameraStateEntryVR*>(a_cameraStateEntry)->viewData;
-		eyes = { vrEyes.data(), vrEyes.size() };
-	} else {
-		eyes = { &static_cast<CameraStateEntry*>(a_cameraStateEntry)->viewData, 1 };
-	}
-
-	for (auto& viewData : eyes) {
+	auto* entry = static_cast<RE::BSGraphics::CameraStateData*>(a_cameraStateEntry);
+	for (std::uint32_t eye = 0; auto* eyeView = entry->GetViewData(eye); ++eye) {
+		auto& viewData = *eyeView;
 		const auto axis = DetectZAxis(viewData.projMat);
 		if (axis == ZAxis::kUnknown || AlreadyReversed(viewData.projMat, axis))
 			continue;
@@ -782,7 +741,8 @@ namespace
 		static void thunk(RE::BSGraphics::State* a_state, void* a_entry, RE::NiCamera* a_camera, char a_jitter)
 		{
 			func(a_state, a_entry, a_camera, a_jitter);
-			globals::features::reverseZ.ApplyReverseProjection(a_entry, a_camera);
+			if (globals::features::reverseZ.IsActive())
+				globals::features::reverseZ.ApplyReverseProjection(a_entry, a_camera);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -792,12 +752,16 @@ namespace
 		static void thunk(RE::BSGraphics::State* a_state, const RE::NiCamera* a_camera, std::uint32_t a_flags)
 		{
 			const bool renderingCubemap = globals::state && (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) != 0;
-			SetProjectionReversed(globals::features::reverseZ.ExpectPublishedReversal(a_camera, renderingCubemap));
+			const bool reverse = globals::features::reverseZ.IsActive();
+			if (reverse)
+				SetProjectionReversed(globals::features::reverseZ.ExpectPublishedReversal(a_camera, renderingCubemap));
 			func(a_state, a_camera, a_flags);
-			if (!renderingCubemap)
-				globals::features::reverseZ.ReversePublishedProjection();
-			globals::features::reverseZ.TracePublishedCamera(a_camera);
-			SetProjectionReversed(g_reversalActive.load(std::memory_order_relaxed) && PublishedProjectionIsReversed());
+			if (reverse) {
+				if (!renderingCubemap)
+					globals::features::reverseZ.ReversePublishedProjection();
+				globals::features::reverseZ.TracePublishedCamera(a_camera);
+				SetProjectionReversed(g_reversalActive.load(std::memory_order_relaxed) && PublishedProjectionIsReversed());
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -807,10 +771,9 @@ namespace
 		static void thunk(ID3D11DeviceContext* This, ID3D11DepthStencilState* pDepthStencilState, UINT StencilRef)
 		{
 			if (This == globals::d3d::context) {
-				g_requestedState.copy_from(pDepthStencilState);
-				g_requestedStencilRef = StencilRef;
-				g_boundState = ShouldFlip() ? globals::features::reverseZ.GetReversedState(pDepthStencilState) : pDepthStencilState;
-				func(This, g_boundState, StencilRef);
+				auto& bindings = ScopedContextStateSwap::Bindings();
+				bindings.SetDepthStencilState(pDepthStencilState, StencilRef, ShouldFlip() ? globals::features::reverseZ.GetReversedState(pDepthStencilState) : pDepthStencilState);
+				func(This, bindings.boundState, StencilRef);
 				return;
 			}
 			func(This, pDepthStencilState, StencilRef);
@@ -823,9 +786,10 @@ namespace
 		static void thunk(ID3D11DeviceContext* This, ID3D11RasterizerState* pRasterizerState)
 		{
 			if (This == globals::d3d::context) {
-				g_requestedRasterState.copy_from(pRasterizerState);
-				g_boundRasterState = ShouldFlip() ? globals::features::reverseZ.GetReversedRasterizerState(pRasterizerState) : pRasterizerState;
-				func(This, g_boundRasterState);
+				auto& bindings = ScopedContextStateSwap::Bindings();
+				bindings.requestedRasterState.copy_from(pRasterizerState);
+				bindings.boundRasterState = ShouldFlip() ? globals::features::reverseZ.GetReversedRasterizerState(pRasterizerState) : pRasterizerState;
+				func(This, bindings.boundRasterState);
 				return;
 			}
 			func(This, pRasterizerState);
@@ -841,17 +805,9 @@ namespace
 				func(This, NumViewports, pViewports);
 				return;
 			}
-			D3D11_VIEWPORT requested[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
-			D3D11_VIEWPORT mapped[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
-			const bool flip = ShouldFlip();
-			for (UINT i = 0; i < NumViewports; ++i) {
-				requested[i] = pViewports[i];
-				mapped[i] = flip ? MirrorViewportDepth(requested[i]) : requested[i];
-			}
-			std::memcpy(g_requestedViewports, requested, sizeof(D3D11_VIEWPORT) * NumViewports);
-			std::memcpy(g_mappedViewports, mapped, sizeof(D3D11_VIEWPORT) * NumViewports);
-			g_requestedViewportCount = NumViewports;
-			func(This, NumViewports, mapped);
+			auto& bindings = ScopedContextStateSwap::Bindings();
+			bindings.SetViewports(NumViewports, pViewports, ShouldFlip());
+			func(This, NumViewports, bindings.mappedViewports);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -859,18 +815,18 @@ namespace
 	void ReapplyMappedStates(ID3D11DeviceContext* This)
 	{
 		const bool flip = ShouldFlip();
-		if (g_requestedState) {
-			g_boundState = flip ? globals::features::reverseZ.GetReversedState(g_requestedState.get()) : g_requestedState.get();
-			ID3D11DeviceContext_OMSetDepthStencilState::func(This, g_boundState, g_requestedStencilRef);
+		auto& bindings = ScopedContextStateSwap::Bindings();
+		if (bindings.requestedState) {
+			bindings.boundState = flip ? globals::features::reverseZ.GetReversedState(bindings.requestedState.get()) : bindings.requestedState.get();
+			ID3D11DeviceContext_OMSetDepthStencilState::func(This, bindings.boundState, bindings.requestedStencilRef);
 		}
-		if (g_requestedRasterState) {
-			g_boundRasterState = flip ? globals::features::reverseZ.GetReversedRasterizerState(g_requestedRasterState.get()) : g_requestedRasterState.get();
-			ID3D11DeviceContext_RSSetState::func(This, g_boundRasterState);
+		if (bindings.requestedRasterState) {
+			bindings.boundRasterState = flip ? globals::features::reverseZ.GetReversedRasterizerState(bindings.requestedRasterState.get()) : bindings.requestedRasterState.get();
+			ID3D11DeviceContext_RSSetState::func(This, bindings.boundRasterState);
 		}
-		if (g_requestedViewportCount > 0) {
-			for (UINT i = 0; i < g_requestedViewportCount; ++i)
-				g_mappedViewports[i] = flip ? MirrorViewportDepth(g_requestedViewports[i]) : g_requestedViewports[i];
-			ID3D11DeviceContext_RSSetViewports::func(This, g_requestedViewportCount, g_mappedViewports);
+		if (bindings.requestedViewportCount > 0) {
+			bindings.MapViewports(flip);
+			ID3D11DeviceContext_RSSetViewports::func(This, bindings.requestedViewportCount, bindings.mappedViewports);
 		}
 	}
 
@@ -879,10 +835,8 @@ namespace
 		if (This != globals::d3d::context)
 			return;
 		const bool reverseBound = globals::features::reverseZ.IsReverseDepthView(pDepthStencilView);
-		if (reverseBound == g_reverseTargetBound)
-			return;
-		g_reverseTargetBound = reverseBound;
-		ReapplyMappedStates(This);
+		if (ScopedContextStateSwap::Bindings().UpdateBoundDepthTarget(reverseBound))
+			ReapplyMappedStates(This);
 	}
 
 	struct ID3D11DeviceContext_ClearDepthStencilView
@@ -896,18 +850,17 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	ID3D11RenderTargetView* g_lastClearedCubeFace = nullptr;
-
 	ID3D11DepthStencilView* ResolveFaceDepth(ID3D11DeviceContext* This, ID3D11RenderTargetView* a_renderTarget, ID3D11DepthStencilView* a_depthView)
 	{
+		auto& bindings = ScopedContextStateSwap::Bindings();
 		auto* resolved = globals::features::reverseZ.ResolveCubemapFaceDepthView(a_renderTarget, a_depthView);
 		if (resolved == a_depthView) {
 			if (a_renderTarget)
-				g_lastClearedCubeFace = nullptr;
+				bindings.lastClearedCubeFace = nullptr;
 			return a_depthView;
 		}
-		if (a_renderTarget != g_lastClearedCubeFace) {
-			g_lastClearedCubeFace = a_renderTarget;
+		if (a_renderTarget != bindings.lastClearedCubeFace) {
+			bindings.lastClearedCubeFace = a_renderTarget;
 			ID3D11DeviceContext_ClearDepthStencilView::func(This, resolved, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
 		}
 		return resolved;
@@ -945,11 +898,12 @@ namespace
 			func(This, ppDepthStencilState, pStencilRef);
 			if (This != globals::d3d::context || !ppDepthStencilState || !*ppDepthStencilState)
 				return;
-			if (*ppDepthStencilState != g_boundState || !g_requestedState || g_requestedState.get() == g_boundState)
+			const auto& bindings = ScopedContextStateSwap::Bindings();
+			if (*ppDepthStencilState != bindings.boundState || !bindings.requestedState || bindings.requestedState.get() == bindings.boundState)
 				return;
-			g_requestedState->AddRef();
+			bindings.requestedState->AddRef();
 			(*ppDepthStencilState)->Release();
-			*ppDepthStencilState = g_requestedState.get();
+			*ppDepthStencilState = bindings.requestedState.get();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -961,11 +915,12 @@ namespace
 			func(This, ppRasterizerState);
 			if (This != globals::d3d::context || !ppRasterizerState || !*ppRasterizerState)
 				return;
-			if (*ppRasterizerState != g_boundRasterState || !g_requestedRasterState || g_requestedRasterState.get() == g_boundRasterState)
+			const auto& bindings = ScopedContextStateSwap::Bindings();
+			if (*ppRasterizerState != bindings.boundRasterState || !bindings.requestedRasterState || bindings.requestedRasterState.get() == bindings.boundRasterState)
 				return;
-			g_requestedRasterState->AddRef();
+			bindings.requestedRasterState->AddRef();
 			(*ppRasterizerState)->Release();
-			*ppRasterizerState = g_requestedRasterState.get();
+			*ppRasterizerState = bindings.requestedRasterState.get();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -978,15 +933,14 @@ namespace
 			if (This != globals::d3d::context || !pNumViewports || !pViewports)
 				return;
 			const UINT count = std::min<UINT>(*pNumViewports, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
-			if (count == g_requestedViewportCount && std::memcmp(pViewports, g_mappedViewports, sizeof(D3D11_VIEWPORT) * count) == 0)
-				std::memcpy(pViewports, g_requestedViewports, sizeof(D3D11_VIEWPORT) * count);
+			const auto& bindings = ScopedContextStateSwap::Bindings();
+			if (count == bindings.requestedViewportCount && std::memcmp(pViewports, bindings.mappedViewports, sizeof(D3D11_VIEWPORT) * count) == 0)
+				std::memcpy(pViewports, bindings.requestedViewports, sizeof(D3D11_VIEWPORT) * count);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
 	thread_local bool t_inOccluderDownscale = false;
-	bool g_pixelShaderBound = false;
-	ID3D11VertexShader* g_boundVertexShader = nullptr;
 	Util::LazyShader<ID3D11VertexShader> g_hiddenAreaMeshVS;
 	Util::LazyShader<ID3D11PixelShader> g_occluderDownscalePS;
 
@@ -996,7 +950,7 @@ namespace
 		static void thunk(ID3D11DeviceContext* This, ID3D11PixelShader* pPixelShader, ID3D11ClassInstance* const* ppClassInstances, UINT NumClassInstances)
 		{
 			if (This == globals::d3d::context)
-				g_pixelShaderBound = pPixelShader != nullptr;
+				ScopedContextStateSwap::Bindings().pixelShaderBound = pPixelShader != nullptr;
 			if (t_inOccluderDownscale && pPixelShader && This == globals::d3d::context) {
 				if (auto* replacement = g_occluderDownscalePS.Get(L"Data/Shaders/ReverseZ/OccluderDepthDownscalePS.hlsl", {}, "ps_5_0", "main", "ReverseZ::OccluderDepthDownscalePS"))
 					pPixelShader = replacement;
@@ -1047,7 +1001,7 @@ namespace
 		static void thunk(ID3D11DeviceContext* This, ID3D11VertexShader* pVertexShader, ID3D11ClassInstance* const* ppClassInstances, UINT NumClassInstances)
 		{
 			if (This == globals::d3d::context)
-				g_boundVertexShader = pVertexShader;
+				ScopedContextStateSwap::Bindings().boundVertexShader = pVertexShader;
 			if (pVertexShader && pVertexShader == g_occluderBoxVSOriginal.load(std::memory_order_acquire) && This == globals::d3d::context) {
 				if (auto* replacement = g_occluderBoxVS.Get(L"Data/Shaders/ReverseZ/OccluderBoxVS.hlsl", {}, "vs_5_0", "main", "ReverseZ::OccluderBoxVS"))
 					pVertexShader = replacement;
@@ -1064,9 +1018,10 @@ namespace
 		static void thunk(ID3D11DeviceContext* This, UINT VertexCount, UINT StartVertexLocation)
 		{
 			constexpr UINT kMaxHiddenAreaVertices = 2048;
-			if (This == globals::d3d::context && !g_pixelShaderBound && g_boundVertexShader && VertexCount < kMaxHiddenAreaVertices) {
+			if (This == globals::d3d::context && VertexCount < kMaxHiddenAreaVertices &&
+				!ScopedContextStateSwap::Bindings().pixelShaderBound && ScopedContextStateSwap::Bindings().boundVertexShader) {
 				if (auto* replacement = g_hiddenAreaMeshVS.Get(L"Data/Shaders/ReverseZ/HiddenAreaMeshVS.hlsl", {}, "vs_5_0", "main", "ReverseZ::HiddenAreaMeshVS")) {
-					auto* original = g_boundVertexShader;
+					auto* original = ScopedContextStateSwap::Bindings().boundVertexShader;
 					ID3D11DeviceContext_VSSetShader::func(This, replacement, nullptr, 0);
 					func(This, VertexCount, StartVertexLocation);
 					ID3D11DeviceContext_VSSetShader::func(This, original, nullptr, 0);
@@ -1089,6 +1044,7 @@ void ReverseZ::InstallRuntimeHooks()
 	if (!context)
 		return;
 	runtimeHooksInstalled = true;
+	ScopedContextStateSwap::TrackBindings(context);
 
 	stl::detour_vfunc<33, ID3D11DeviceContext_OMSetRenderTargets>(context);
 	stl::detour_vfunc<34, ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews>(context);
@@ -1120,11 +1076,18 @@ void ReverseZ::ClearShaderCache()
 void ReverseZ::PostPostLoad()
 {
 	LatchBootState();
-	if (!activeThisBoot)
-		return;
-	stl::detour_thunk<BSGraphics_State_BuildCameraStateData>(REL::RelocationID(75711, 77520));
-	stl::detour_thunk<BSGraphics_State_SetCameraData>(REL::RelocationID(75694, 77503));
-	logger::info("ReverseZ: installed camera state build and publish hooks");
+	if (activeThisBoot)
+		InstallCameraHooks();
+}
+
+void ReverseZ::InstallCameraHooks()
+{
+	static std::once_flag installed;
+	std::call_once(installed, [] {
+		stl::detour_thunk<BSGraphics_State_BuildCameraStateData>(REL::RelocationID(75711, 77520));
+		stl::detour_thunk<BSGraphics_State_SetCameraData>(REL::RelocationID(75694, 77503));
+		logger::info("ReverseZ: installed camera state build and publish hooks");
+	});
 }
 
 #undef I18N_KEY_PREFIX

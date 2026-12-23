@@ -8,7 +8,7 @@
 #include "SceneSettingsLocationTargets.h"
 #include "SceneSettingsOverwrites.h"
 #include "Utils/FileSystem.h"
-#include "Utils/Format.h"
+#include "Utils/PathKey.h"
 
 #include <algorithm>
 #include <deque>
@@ -107,10 +107,14 @@ std::vector<std::string> SceneSettingsManager::GetOverwriteModNames()
 
 std::vector<std::filesystem::path> SceneSettingsManager::FindPresetFiles(const std::string& packId)
 {
+	return FindPresetFiles(Util::PathHelpers::GetUnifiedPackPath(packId), packId);
+}
+
+std::vector<std::filesystem::path> SceneSettingsManager::FindPresetFiles(const std::filesystem::path& packRoot, const std::string& packId)
+{
 	std::vector<std::filesystem::path> found;
 	if (packId.empty())
 		return found;
-	const auto packRoot = Util::PathHelpers::GetUnifiedPackPath(packId);
 
 	const auto sweepDir = [&](const std::filesystem::path& directory) {
 		std::error_code ec;
@@ -217,7 +221,7 @@ try {
 		const auto dest = packRoot / relativeDest;
 		// Re-exporting the active pack finds its own files as sources.
 		if (std::filesystem::equivalent(source, dest, ec))
-			return relativeDest.generic_string();
+			return Util::PathHelpers::ToGenericUtf8(relativeDest);
 		std::filesystem::create_directories(dest.parent_path(), ec);
 		std::filesystem::copy_file(source, dest, std::filesystem::copy_options::overwrite_existing, ec);
 		if (ec) {
@@ -225,14 +229,14 @@ try {
 				safeModName, Util::PathHelpers::ToUtf8(source), Util::PathHelpers::ToUtf8(dest), ec.message());
 			return std::nullopt;
 		}
-		return relativeDest.generic_string();
+		return Util::PathHelpers::ToGenericUtf8(relativeDest);
 	};
 
 	// Scene values naming a file ship that file inside the pack; baked entries point at the copy.
 	constexpr std::string_view kPackFileDir = "files";
 	std::deque<SettingEntry> packedFileEntries;
 	std::map<std::filesystem::path, std::optional<std::string>> packedFileBySource;
-	std::set<std::string> usedFileDests;
+	std::set<std::wstring> usedFileDests;
 	bool fileCopyFailed = false;
 	size_t sceneFileCount = 0;
 	bool wroteAll = true;
@@ -281,10 +285,11 @@ try {
 			auto [it, inserted] = packedFileBySource.try_emplace(*source);
 			if (inserted) {
 				auto dest = std::filesystem::path(kPackFileDir) / source->filename();
-				for (int suffix = 2; usedFileDests.contains(Util::FixFilePath(dest.generic_string())); ++suffix)
+				for (int suffix = 2; usedFileDests.contains(Util::FileSystemPathKey(dest)); ++suffix)
 					dest = std::filesystem::path(kPackFileDir) /
-					       std::format("{}_{}{}", source->stem().string(), suffix, source->extension().string());
-				usedFileDests.insert(Util::FixFilePath(dest.generic_string()));
+					       Util::PathHelpers::FromUtf8(std::format("{}_{}{}", Util::PathHelpers::ToUtf8(source->stem()),
+							   suffix, Util::PathHelpers::ToUtf8(source->extension())));
+				usedFileDests.insert(Util::FileSystemPathKey(dest));
 				it->second = copyPackFile(*source, dest);
 				fileCopyFailed |= !it->second;
 			}
@@ -302,10 +307,10 @@ try {
 				return;
 			std::error_code sourceError, rootError;
 			const auto relative = std::filesystem::absolute(*source, sourceError).lexically_relative(std::filesystem::absolute(targetRoot, rootError));
-			if (sourceError || rootError || relative.empty() || relative.generic_string().starts_with(".."))
+			const auto relativeString = Util::PathHelpers::ToGenericUtf8(relative);
+			if (sourceError || rootError || relative.empty() || relativeString.starts_with(".."))
 				return;
-			const auto relativeString = relative.generic_string();
-			usedFileDests.insert(Util::FixFilePath(relativeString));
+			usedFileDests.insert(Util::FileSystemPathKey(relative));
 			packedFileBySource.try_emplace(*source, relativeString);
 		};
 
@@ -319,6 +324,7 @@ try {
 			std::vector<const SettingEntry*> entries;
 		};
 		std::map<std::pair<std::filesystem::path, std::string>, PresetFile> files;
+		std::deque<SettingEntry> linkedEntries;
 
 		const auto bakeContext = [&](const SceneContextId& context, const std::vector<SettingEntry>& sourceEntries,
 									 const std::filesystem::path& allowedRoot, const std::filesystem::path& baseDir,
@@ -327,11 +333,19 @@ try {
 			for (const auto& [identity, entry] : BuildEffectiveContextEntries(sourceEntries, context, true, info.sceneSource)) {
 				if (info.selectedSceneSettings && !info.selectedSceneSettings->contains(GetSceneExportKey(context, *entry)))
 					continue;
-				auto& file = files[{ directory, identity.featureShortName }];
+				const auto* authored = entry;
+				if (entry->neutralSetting) {
+					auto& source = linkedEntries.emplace_back(*entry);
+					source.featureShortName = entry->neutralSetting->featureShortName;
+					source.settingPath = entry->neutralSetting->settingPath;
+					source.settingKey = entry->neutralSetting->settingKey;
+					authored = &source;
+				}
+				auto& file = files[{ directory, authored->featureShortName }];
 				file.allowedRoot = allowedRoot;
 				file.typeDescription = GetOverwriteTypeDescription(sceneLabel, context.period);
 				file.extraMetadata = extraMetadata;
-				file.entries.push_back(entry);
+				file.entries.push_back(authored);
 			}
 		};
 
@@ -387,7 +401,7 @@ try {
 
 		for (const auto& [key, file] : files) {
 			const auto& [directory, featureShortName] = key;
-			const auto path = directory / std::format("{}_{}.json", safeModName, featureShortName);
+			const auto path = directory / Util::PathHelpers::FromUtf8(std::format("{}_{}.json", safeModName, featureShortName));
 			if (!WriteGroupedOverwriteFile(file.allowedRoot, path, featureShortName, file.typeDescription, file.entries,
 					file.extraMetadata)) {
 				logger::error("[SceneSettings] Preset '{}' failed to write '{}'", safeModName, Util::PathHelpers::ToUtf8(path));
@@ -500,11 +514,15 @@ try {
 
 	// The files have landed, so a reload that throws past here must not report the export as failed.
 	try {
-		std::error_code activeEc;
-		const bool exportedIntoActivePack = std::filesystem::equivalent(targetRoot, GetActiveScenePackRoot(), activeEc);
-		if (exportScene && exportedIntoActivePack)
+		// Every enabled scene pack feeds the overwrite layer, not only the one that owns the pipeline.
+		const bool exportedIntoEnabledPack = std::ranges::any_of(UnifiedPresetCatalog::GetSingleton().GetActivePackRoots(),
+			[&](const std::filesystem::path& root) {
+				std::error_code enabledEc;
+				return std::filesystem::equivalent(targetRoot, root, enabledEc);
+			});
+		if (exportScene && exportedIntoEnabledPack)
 			ReloadOverwrites();
-		if (exportForms && exportedIntoActivePack) {
+		if (exportForms && exportedIntoEnabledPack) {
 			// The pack now supplies these values; loose copies would shadow it.
 			for (const auto& edit : formEdits) {
 				std::error_code removeEc;
@@ -582,6 +600,7 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 
 	std::optional<LocationTargetType> resolvedType;
 	std::string resolvedName;
+	std::string resolvedEditorId;
 	std::string resolvedCocCode;
 	std::string canonicalFormKey = formKey;
 	if (const auto formId = Util::SpidToFormId(formKey); formId != 0) {
@@ -603,8 +622,9 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 				return;
 			}
 			resolvedName = Util::GetFormDisplayName(formId);
+			resolvedEditorId = Util::GetFormEditorID(form);
 			if (*resolvedType == LocationTargetType::Cell)
-				resolvedCocCode = Util::GetFormEditorID(form);
+				resolvedCocCode = resolvedEditorId;
 		}
 	}
 
@@ -667,6 +687,8 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 				// Created only once a file yields entries, so a rejected file leaves no empty target behind.
 				auto& config = GetLocationConfigMut(*targetType, canonicalFormKey,
 					!metadataName.empty() ? metadataName : resolvedName);
+				if (!resolvedEditorId.empty())
+					config.editorId = resolvedEditorId;
 				if (!metadataCocCode.empty())
 					config.cocCode = metadataCocCode;
 				else if (!resolvedCocCode.empty())

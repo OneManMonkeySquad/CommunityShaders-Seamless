@@ -7,6 +7,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/SphericalHarmonics.h"
 
@@ -70,6 +71,44 @@ bool Skylighting::HasProbeResources() const
 	       texProbeCoverage && texProbeCoverage->srv && texProbeCoverage->uav &&
 	       texShadowBitmask && texShadowBitmask->uav &&
 	       texShadowVisibility && texShadowVisibility->srv && texShadowVisibility->uav;
+}
+
+bool Skylighting::EnsureProbeVolumes()
+{
+	if (texProbeArray)
+		return true;
+	const uint frame = globals::state->frameCount;
+	if (probeVolumesFailed && frame - probeVolumesFailFrame < kProbeVolumeRetryFrames)
+		return false;
+	try {
+		CreateProbeResources(GetProbeArrayDims(activeProbeGridQuality));
+	} catch (const std::exception& e) {
+		logger::error("[SKYLIGHTING] Failed to create the probe volumes ({}); retrying in {} frames", e.what(), kProbeVolumeRetryFrames);
+		probeVolumesFailed = true;
+		probeVolumesFailFrame = frame;
+		return false;
+	}
+	if (!texProbeArray)
+		return false;
+	probeVolumesFailed = false;
+	ResetSkylighting();
+	return true;
+}
+
+void Skylighting::ReleaseProbeVolumes()
+{
+	if (!texProbeArray)
+		return;
+	ID3D11ShaderResourceView* nullViews[2] = {};
+	auto context = globals::d3d::context;
+	context->PSSetShaderResources(50, 2, nullViews);
+	context->PSSetShaderResources(53, 1, nullViews);
+	texProbeArray.reset();
+	texAccumFramesArray.reset();
+	texProbeCoverage.reset();
+	texShadowBitmask.reset();
+	texShadowVisibility.reset();
+	queuedResetSkylighting.store(true);
 }
 
 void Skylighting::ClearProbes()
@@ -136,11 +175,16 @@ void Skylighting::DrawSettings()
 			auto cadenceGuard = Util::DisableGuard(!settings.EnableReducedUpdateFrequency);
 			int captureInterval = static_cast<int>(settings.OcclusionUpdateInterval);
 			int probeInterval = static_cast<int>(settings.ProbeUpdateInterval);
-			bool cadenceChanged = ImGui::SliderInt(T(TKEY("capture_interval"), "Occlusion Capture Interval"), &captureInterval, 1, 32, "%d frames", ImGuiSliderFlags_AlwaysClamp);
+			bool cadenceChanged;
+			{
+				const SettingsControl::ProxyScope proxy(&settings.OcclusionUpdateInterval, 1.0f);
+				cadenceChanged = ImGui::SliderInt(T(TKEY("capture_interval"), "Occlusion Capture Interval"), &captureInterval, 1, 32, "%d frames", ImGuiSliderFlags_AlwaysClamp);
+			}
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("%s", T(TKEY("capture_interval_tooltip"), "Minimum frames between captures while stationary. Higher values reduce work but slow lighting refresh. Requires Reduced Update Frequency."));
 			{
 				auto probeIntervalGuard = Util::DisableGuard(settings.EnableIncrementalProbeUpdates);
+				const SettingsControl::ProxyScope proxy(&settings.ProbeUpdateInterval, 1.0f);
 				cadenceChanged |= ImGui::SliderInt(T(TKEY("probe_interval"), "Full-grid Probe Interval"), &probeInterval, captureInterval, 32, "%d frames", ImGuiSliderFlags_AlwaysClamp);
 				if (auto _tt = Util::HoverTooltipWrapper())
 					ImGui::Text("%s", T(TKEY("probe_interval_tooltip"), "Minimum frames between full-grid updates; fresh captures can delay updates further. Requires Reduced Update Frequency with Incremental Probe Updates off."));
@@ -160,6 +204,8 @@ void Skylighting::DrawSettings()
 			auto sliceGuard = Util::DisableGuard(!settings.EnableIncrementalProbeUpdates);
 			const auto maxSliceCount = GetProbeArrayDims(settings.ProbeGridQuality)[2];
 			int sliceCount = static_cast<int>(std::clamp(settings.StableSliceCount, 1u, maxSliceCount));
+			SettingsControl::ProxyScope proxy(&settings.StableSliceCount, 1.0f);
+			proxy.CompareStoredNumber(settings.StableSliceCount);
 			if (ImGui::SliderInt(T(TKEY("slice_count"), "Probe Slices per Update"), &sliceCount, 1, static_cast<int>(maxSliceCount), "%d", ImGuiSliderFlags_AlwaysClamp)) {
 				settings.StableSliceCount = static_cast<uint>(sliceCount);
 				ResetSkylighting();
@@ -476,6 +522,24 @@ bool Skylighting::HasShadowData() const
 	return desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && desc.Texture2DArray.ArraySize >= 2;
 }
 
+void Skylighting::BindProbeResources(ID3D11DeviceContext* a_context)
+{
+	if (!a_context)
+		return;
+	const bool interior = Util::IsInterior();
+	ID3D11ShaderResourceView* srv = probeDataReady && texProbeArray ? texProbeArray->srv.get() : nullptr;
+	a_context->PSSetShaderResources(50, 1, &srv);
+
+	srv = !probeDataReady || interior || !texShadowVisibility ? nullptr : texShadowVisibility->srv.get();
+	a_context->PSSetShaderResources(53, 1, &srv);
+
+	std::array<ID3D11ShaderResourceView*, 2> coverageSrvs = {
+		texProbeCoverage ? texProbeCoverage->srv.get() : nullptr,
+		texZenithOcclusion ? texZenithOcclusion->srv.get() : nullptr
+	};
+	a_context->PSSetShaderResources(51, (uint)coverageSrvs.size(), coverageSrvs.data());
+}
+
 void Skylighting::Prepass()
 {
 	if (!settings.EnableSkylighting) {
@@ -485,6 +549,15 @@ void Skylighting::Prepass()
 		globals::state->UpdateFeatureData(true);
 		return;
 	}
+
+	// Shaders return unit SH inside interior cells (SharedData::InInterior), so the probe volumes are freed after a
+	// short stay indoors and recreated, cleared and rebuilt on the first exterior frame.
+	const bool interiorCell = Util::IsInterior();
+	interiorFrames = interiorCell ? interiorFrames + 1 : 0;
+	if (interiorFrames > kReleaseInteriorFrames)
+		ReleaseProbeVolumes();
+	else if (!interiorCell)
+		EnsureProbeVolumes();
 
 	if (globals::state->isMapMenuOpen || !HasProbeResources())
 		return;
@@ -596,16 +669,7 @@ void Skylighting::Prepass()
 	}
 
 	// Set PS shader resources
-	{
-		ID3D11ShaderResourceView* srv = probeDataReady ? texProbeArray->srv.get() : nullptr;
-		context->PSSetShaderResources(50, 1, &srv);
-
-		srv = !probeDataReady || interior ? nullptr : texShadowVisibility->srv.get();
-		context->PSSetShaderResources(53, 1, &srv);
-
-		std::array<ID3D11ShaderResourceView*, 2> coverageSrvs = { texProbeCoverage->srv.get(), texZenithOcclusion->srv.get() };
-		context->PSSetShaderResources(51, (uint)coverageSrvs.size(), coverageSrvs.data());
-	}
+	BindProbeResources(context);
 }
 
 void Skylighting::PostPostLoad()
@@ -769,14 +833,7 @@ RE::BSShaderProperty::RenderPassArray* Skylighting::BSLightingShaderProperty_Get
 					auto bsxFlags = (RE::BSXFlags*)extraData;
 					auto value = static_cast<int32_t>(bsxFlags->value);
 
-					if (value & (static_cast<int32_t>(RE::BSXFlags::Flag::kRagdoll) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kDynamic) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kAddon) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kNeedsTransformUpdate) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kMagicShaderParticles) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kLights) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kBreakable) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kSearchedBreakable))) {
+					if (value & Util::kDynamicGeometryBSXFlags) {
 						return precipitationOcclusionMapRenderPassList;
 					}
 				}

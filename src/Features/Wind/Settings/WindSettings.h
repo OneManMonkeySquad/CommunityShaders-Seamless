@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "../WindStorm.h"
+
 struct WindSettings
 {
 	struct GrassWindSpringQualityRange
@@ -29,6 +31,7 @@ struct WindSettings
 	float windFieldGustAdvectionMultiplier = 0.93f;
 	std::array<float, 3> windFieldGustAdvectionResponse{ 0.20f, 0.50f, 0.75f };
 	float windFieldGustCoverage = 0.50f;
+	float windFieldStormStrength = 1.0f;
 	float windFieldGustEdgeSoftness = 0.31f;
 	bool enableWindFieldGustDistortion = true;
 	float windFieldGustDistortionStrength = 1.0f;
@@ -57,7 +60,18 @@ struct WindSettings
 	float grassWindFlutterFrequency = 1.0f;
 	float grassWindFlutterGustInfluence = 2.0f;
 	float grassWindFlutterWaveScale = 2.0f;
+	float grassWindStormRipple = 0.30f;
+	float grassWindStormWaveSpeed = 0.25f;
+	float grassWindStormWaveVariation = 0.25f;
 	std::array<float, 3> grassWindFlutterAmplitudeResponse{ 1.0f, 1.5f, 2.0f };
+	bool enableStormWindShifts = true;
+	float stormWindShiftTurbulence = 1.0f;
+	float stormWindShiftTurnChance = 1.0f;
+	float stormWindShiftMaxAngle = 110.0f;
+	float stormWindShiftSnapMix = 0.3f;
+	float stormWindShiftLulls = 1.0f;
+	float stormWindShiftFoliageLag = 0.2f;
+	float precipitationGust = 1.0f;
 };
 
 namespace WindSettingsLimits
@@ -84,10 +98,33 @@ namespace WindSettingsLimits
 	inline constexpr float kWindFieldGustCrosswindScaleMax = 65536.0f;
 	inline constexpr float kWindFieldGustAmplitudeMin = 0.0f;
 	inline constexpr float kWindFieldGustAmplitudeMax = 1.0f;
+	inline constexpr float kWindFieldTestGustAmplitudeMax = kWindFieldGustAmplitudeMax * (1.0f + WindStorm::kStormAmplitudeGain);
 	inline constexpr float kWindFieldGustAdvectionMultiplierMin = 0.0f;
 	inline constexpr float kWindFieldGustAdvectionMultiplierMax = 8.0f;
 	inline constexpr float kWindFieldGustCoverageMin = 0.0f;
 	inline constexpr float kWindFieldGustCoverageMax = 1.0f;
+	inline constexpr float kWindFieldStormStrengthMin = 0.0f;
+	inline constexpr float kWindFieldStormStrengthMax = 1.0f;
+	inline constexpr float kGrassWindStormRippleMin = 0.0f;
+	inline constexpr float kGrassWindStormRippleMax = 1.0f;
+	inline constexpr float kGrassWindStormWaveSpeedMin = 0.0f;
+	inline constexpr float kGrassWindStormWaveSpeedMax = 2.0f;
+	inline constexpr float kGrassWindStormWaveVariationMin = 0.0f;
+	inline constexpr float kGrassWindStormWaveVariationMax = 1.0f;
+	inline constexpr float kStormWindShiftTurbulenceMin = 0.0f;
+	inline constexpr float kStormWindShiftTurbulenceMax = 2.0f;
+	inline constexpr float kStormWindShiftTurnChanceMin = 0.0f;
+	inline constexpr float kStormWindShiftTurnChanceMax = 2.0f;
+	inline constexpr float kStormWindShiftMaxAngleMin = 0.0f;
+	inline constexpr float kStormWindShiftMaxAngleMax = 150.0f;
+	inline constexpr float kStormWindShiftSnapMixMin = 0.0f;
+	inline constexpr float kStormWindShiftSnapMixMax = 1.0f;
+	inline constexpr float kStormWindShiftLullsMin = 0.0f;
+	inline constexpr float kStormWindShiftLullsMax = 2.0f;
+	inline constexpr float kStormWindShiftFoliageLagMin = 0.2f;
+	inline constexpr float kStormWindShiftFoliageLagMax = 4.0f;
+	inline constexpr float kPrecipitationGustMin = 0.0f;
+	inline constexpr float kPrecipitationGustMax = 4.0f;
 	inline constexpr float kWindFieldGustEdgeSoftnessMin = 0.0f;
 	inline constexpr float kWindFieldGustEdgeSoftnessMax = 1.0f;
 	inline constexpr float kWindFieldGustDistortionStrengthMin = 0.0f;

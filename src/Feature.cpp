@@ -1,4 +1,5 @@
 #include "Feature.h"
+#include <mutex>
 
 #include <unordered_map>
 
@@ -8,13 +9,12 @@
 #include "Features/CSUtility.h"
 #include "Features/CloudRelight.h"
 #include "Features/CloudShadows.h"
+#include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
-#include "Features/ProceduralSun.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11.h"
-#endif
+#include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/FoliageLighting.h"
@@ -24,7 +24,6 @@
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
-#include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
@@ -32,13 +31,19 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
+#include "Features/ProceduralSun.h"
 #include "Features/RainRefraction.h"
 #include "Features/ReverseZ.h"
 #include "Features/SceneManager.h"
 #include "Features/SceneSelector.h"
 #include "Features/ScreenSpaceGI.h"
+#include "Features/ScreenSpacePhysicalParticles/PhysicalBlood/PhysicalBlood.h"
+#include "Features/ScreenSpacePhysicalParticles/PhysicalLeaves/PhysicalLeaves.h"
+#include "Features/ScreenSpacePhysicalParticles/PhysicalSnow/PhysicalSnow.h"
+#include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -56,6 +61,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/VanillaFresnel.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
@@ -282,6 +288,10 @@ namespace
 			&globals::features::proceduralSun,
 			&globals::features::proceduralAurora,
 			&globals::features::waterEffects,
+			&globals::features::screenSpacePhysicalParticles,
+			&globals::features::physicalBlood,
+			&globals::features::physicalLeaves,
+			&globals::features::physicalSnow,
 			&globals::features::performanceOverlay,
 			&globals::features::subsurfaceScattering,
 			&globals::features::lodShadows,
@@ -293,9 +303,11 @@ namespace
 			&globals::features::terrainHelper,
 			&globals::features::vanillaFresnel,
 			&globals::features::volumetricLighting,
+			&globals::features::viewAtmosphere,
 			&globals::features::lodBlending,
 			&globals::features::hairSpecular,
 			&globals::features::interiorSun,
+			&globals::features::detailMaps,
 			&globals::features::furShells,
 			&globals::features::terrainVariation,
 			&globals::features::ibl,
@@ -309,15 +321,14 @@ namespace
 			&globals::features::sceneManager,
 			&globals::features::screenshotFeature,
 			&globals::features::linearLighting,
-#if defined(ENABLE_EFFECTS11)
 			&globals::features::effects11,
-#endif
 			&globals::features::rainRefraction,
 			&globals::features::unifiedWater,
-			&globals::features::horizonFix,
+			&globals::features::extendedHorizon,
 			&globals::features::treeWind,
 			&globals::features::exponentialHeightFog,
 			&globals::features::hdrDisplay,
+			&globals::features::physicalSky,
 			&globals::features::snowCover,
 			&globals::features::snowDeformation,
 			&globals::features::skin,
@@ -395,13 +406,43 @@ void Feature::ApplyDrawHooks()
 	}
 }
 
-void Feature::ApplyPreShadowMapsHooks()
+const std::vector<Feature*>& Feature::GetDepthPrepassReadyHookFeatures()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsDepthPrepassReadyHook(); });
+	return features;
+}
+
+const std::vector<Feature*>& Feature::GetOpaqueRasterReadyHookFeatures()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsOpaqueRasterReadyHook(); });
+	return features;
+}
+
+const std::vector<Feature*>& Feature::GetPreShadowMapsHookFeatures()
 {
 	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsHook(); });
-	for (auto* feature : features) {
-		if (feature->loaded)
-			feature->PreShadowMaps();
-	}
+	return features;
+}
+
+void Feature::ApplyDepthPrepassReadyHooks()
+{
+	ForEachLoadedFeature(GetDepthPrepassReadyHookFeatures(), "OnDepthPrepassReady", [](Feature* feature) { feature->OnDepthPrepassReady(); }, true);
+}
+
+void Feature::ApplyOpaqueRasterReadyHooks()
+{
+	ForEachLoadedFeature(GetOpaqueRasterReadyHookFeatures(), "OnOpaqueRasterReady", [](Feature* feature) { feature->OnOpaqueRasterReady(); }, true);
+}
+
+void Feature::ApplyPreShadowMapsHooks()
+{
+	ForEachLoadedFeature(GetPreShadowMapsHookFeatures(), "PreShadowMaps", [](Feature* feature) { feature->PreShadowMaps(); }, true);
+}
+
+void Feature::ApplyPostShadowMapsHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPostShadowMapsHook(); });
+	ForEachLoadedFeature(features, "PostShadowMaps", [](Feature* feature) { feature->PostShadowMaps(); }, true);
 }
 
 void Feature::ApplyPointLightColorOverrides(float3& a_color)
@@ -462,53 +503,20 @@ void Feature::ApplyPerformanceProfileToAll(PerfProfile profile)
 	}
 }
 
-namespace
+void Feature::NotifyLoadingMenuEvent(bool opening)
 {
-	// LoadingMenu fires on the main thread; latch the transition here and let the render thread run
-	// the resets, so feature caches the menu/Prepass iterates aren't cleared mid-iteration.
-	std::atomic<bool> g_loadingMenuOpenPending{ false };
-	std::atomic<bool> g_loadingMenuClosePending{ false };
-
-	class SceneTransitionSink : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
-	{
-	public:
-		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event,
-			RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
-		{
-			if (a_event && a_event->menuName == RE::LoadingMenu::MENU_NAME) {
-				if (a_event->opening)
-					g_loadingMenuOpenPending.store(true, std::memory_order_release);
-				else
-					g_loadingMenuClosePending.store(true, std::memory_order_release);
-			}
-			return RE::BSEventNotifyControl::kContinue;
-		}
-		static SceneTransitionSink* GetSingleton()
-		{
-			static SceneTransitionSink singleton;
-			return &singleton;
-		}
-	};
-}
-
-void Feature::DrainSceneTransitions()
-{
-	static std::atomic<bool> registered{ false };
-	if (!registered.load(std::memory_order_acquire)) {
-		if (auto* ui = globals::game::ui) {
-			// GetEventSource can be null before the UI is fully up; leave registered=false and retry
-			// next frame rather than dereferencing it.
-			if (auto* source = ui->GetEventSource<RE::MenuOpenCloseEvent>()) {
-				source->AddEventSink(SceneTransitionSink::GetSingleton());
-				registered.store(true, std::memory_order_release);
-			}
+	static const auto subscribers = FilterFeatureList([](Feature* feature) { return feature->WantsLoadingMenuEvent(); });
+	for (auto* feature : subscribers) {
+		if (!feature->loaded)
+			continue;
+		try {
+			feature->OnLoadingMenuEvent(opening);
+		} catch (const std::exception& error) {
+			logger::error("{} loading notification failed: {}", feature->GetShortName(), error.what());
+		} catch (...) {
+			logger::error("{} loading notification failed", feature->GetShortName());
 		}
 	}
-
-	if (g_loadingMenuOpenPending.exchange(false, std::memory_order_acq_rel))
-		ForEachLoadedFeature("OnSceneTransitionReset(open)", [](Feature* f) { f->OnSceneTransitionReset(true); });
-	if (g_loadingMenuClosePending.exchange(false, std::memory_order_acq_rel))
-		ForEachLoadedFeature("OnSceneTransitionReset(close)", [](Feature* f) { f->OnSceneTransitionReset(false); });
 }
 
 Feature* Feature::FindFeatureByShortName(const std::string& shortName)
@@ -533,15 +541,15 @@ Feature* Feature::FindFeatureByShortName(const std::string& shortName)
 	return it != featuresByShortName.end() && it->second->loaded ? it->second : nullptr;
 }
 
-const char* Feature::FindSettingsLockReason(std::string_view featureShortName)
+Feature::SettingsLock Feature::FindSettingsLock(std::string_view featureShortName)
 {
-	for (const auto* feature : GetFeatureList()) {
+	for (auto* feature : GetFeatureList()) {
 		if (feature->loaded) {
 			if (const auto* reason = feature->GetSettingsLockReason(featureShortName))
-				return reason;
+				return { feature, reason };
 		}
 	}
-	return nullptr;
+	return {};
 }
 
 bool Feature::FindSceneExposure(SceneExposure& a_out)
@@ -638,7 +646,7 @@ std::string Feature::GetDisplayCategory() const
 	if (category == FeatureCategories::kPostProcessing)
 		return T("feature.category.post_processing", "Post-Processing");
 	if (category == FeatureCategories::kSky)
-		return T("feature.category.sky", "Sky");
+		return T("feature.category.sky", "Sky & Atmospherics");
 	if (category == FeatureCategories::kUtility)
 		return T("feature.category.utility", "Utilities");
 	if (category == FeatureCategories::kWater)

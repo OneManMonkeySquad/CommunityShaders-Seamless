@@ -3,6 +3,7 @@
 #include "Common/LightingCommon.hlsli"
 
 #include "Common/BRDF.hlsli"
+#include "Common/LightDisk.hlsli"
 #include "Common/Math.hlsli"
 #if defined(TRUE_PBR)
 #	include "Common/PBR.hlsli"
@@ -29,6 +30,7 @@ DirectContext CreateDirectLightingContext(float3 worldNormal, float3 vertexNorma
 	context.detailedShadow = detailedShadow;
 	context.softShadow = softShadow;
 #if defined(TRUE_PBR)
+	context.frontTransmissionVisibility = 1.0f;
 	context.backTransmissionVisibility = 1.0f;
 	context.coatWorldNormal = normalize(coatWorldNormal);
 	context.coatViewDir = normalize(coatViewDir);
@@ -60,15 +62,16 @@ float3 VanillaSpecular(DirectContext context, float shininess, bool specular, fl
 	const float3 N = context.worldNormal;
 	const float3 G = context.vertexNormal;
 	float3 V = context.viewDir;
-	const float3 L = context.lightDir;
-	const float3 H = context.halfVector;
 	float HdotN;
 #if defined(ANISO_LIGHTING)
 	const float3 AN = normalize(N * 0.5 + G);
-	float LdotAN = dot(AN, L);
-	float HdotAN = dot(AN, H);
-	HdotN = 1 - min(1, abs(LdotAN - HdotAN));
+	const float3 L = context.lightDir;
+	const float3 H = context.halfVector;
+	const float deviation = max(0.0, abs(dot(AN, L - H)) - sqrt(LightDisk::CosineVariance(dot(AN, L), context.lightDisk)));
+	HdotN = 1 - min(1, deviation);
 #else
+	const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
+	const float3 H = context.lightDisk.x > 0.0 ? normalize(V + L) : context.halfVector;
 	HdotN = saturate(dot(H, N));
 #endif
 
@@ -78,13 +81,13 @@ float3 VanillaSpecular(DirectContext context, float shininess, bool specular, fl
 	float lightColorMultiplier = HdotN;
 #endif
 	if (specular)
-		lightColorMultiplier = exp2(shininess * log2(HdotN));
+		lightColorMultiplier = (shininess > 0.0 ? pow(HdotN, shininess) : 1.0) * LightDisk::PowerLobeNormalization(0.25 * shininess, context.lightDisk);
 
 #if defined(ANISO_LIGHTING)
-	lightColorMultiplier *= 0.7 * max(0, L.z);
+	lightColorMultiplier *= 0.7 * LightDisk::DiffuseCosine(L.z, context.lightDisk);
 #endif
 
-#if defined(SPARKLE) && !defined(SNOW)
+#if defined(SPARKLE)
 	float3 sparkleUvScale = exp2(float3(1.3, 1.6, 1.9) * log2(abs(SparkleParams.x)).xxx);
 
 	float sparkleColor1 = TexProjDetail.SampleGrad(SampProjDetailSampler, uv * sparkleUvScale.xx, uv_ddx * sparkleUvScale.x, uv_ddy * sparkleUvScale.x).z;
@@ -93,7 +96,7 @@ float3 VanillaSpecular(DirectContext context, float shininess, bool specular, fl
 	float sparkleColor = ProcessSparkleColor(sparkleColor1) + ProcessSparkleColor(sparkleColor2) + ProcessSparkleColor(sparkleColor3);
 	float VdotN = dot(V, N);
 	V += N * -(2 * VdotN);
-	float sparkleMultiplier = (SparkleParams.w > 0 ? exp2(SparkleParams.w * log2(saturate(dot(V, -L)))) : 1.0) * (SparkleParams.z * sparkleColor);
+	float sparkleMultiplier = (SparkleParams.w > 0 ? LightDisk::PhongCosine(-V, context.lightDir, SparkleParams.w, context.lightDisk) : 1.0) * (SparkleParams.z * sparkleColor);
 	sparkleMultiplier = sparkleMultiplier >= 0.5 ? 1 : 0;
 	lightColorMultiplier += sparkleMultiplier * HdotN;
 #endif
@@ -104,20 +107,42 @@ float3 MicrofacetSpecular(DirectContext context, float3 F0, float roughness)
 {
 	const float3 N = context.worldNormal;
 	const float3 V = context.viewDir;
-	const float3 L = context.lightDir;
-	const float3 H = context.halfVector;
+	const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
+	const float3 H = context.lightDisk.x > 0.0 ? normalize(V + L) : context.halfVector;
 
 	float NdotL = clamp(dot(N, L), EPSILON_DOT_CLAMP, 1);
 	float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 	float NdotH = saturate(dot(N, H));
 	float VdotH = saturate(dot(V, H));
 
-	float D = BRDF::D_GGX(roughness, NdotH);
+	float D = BRDF::D_GGX(roughness, NdotH) * LightDisk::GGXNormalization(roughness, context.lightDisk);
 	float G = BRDF::Vis_SmithJointApprox(roughness, NdotV, NdotL);
 	float3 F = BRDF::F_Schlick(F0, VdotH);
 
 	return D * G * F * NdotL;
 }
+
+#if defined(LIGHTING) && !defined(TRUE_PBR)
+float3 EvaluateSoftLighting(DirectContext context, MaterialProperties material, float NdotL)
+{
+	float3 lighting = 0.0;
+	if (HasSoftLighting()) {
+		float scatter = GetSoftLightMultiplier(NdotL);
+		if (context.lightDisk.x > 0.0) {
+			const float3 cosine = LightDisk::CosineSamples(NdotL, context.lightDisk);
+			scatter = 0.25 * (GetSoftLightMultiplier(cosine.x) + 2.0 * GetSoftLightMultiplier(cosine.y) + GetSoftLightMultiplier(cosine.z));
+		}
+		lighting += scatter * material.rimSoftLightColor;
+	}
+	if (HasRimLighting()) {
+		const float backlight = LightDisk::DiffuseCosine(-dot(context.viewDir, context.lightDir), context.lightDisk);
+		lighting += GetRimLightMultiplier(context.viewDir, context.worldNormal, backlight) * material.rimSoftLightColor;
+	}
+	if (HasBackLighting())
+		lighting += LightDisk::DiffuseCosine(-NdotL, context.lightDisk) * material.backLightColor;
+	return lighting * context.lightColor * context.softShadow;
+}
+#endif
 
 void EvaluateLighting(DirectContext context, MaterialProperties material, float3x3 tbnTr, float2 uv, float2 uv_ddx, float2 uv_ddy, out DirectLightingOutput lightingOutput)
 {
@@ -134,43 +159,26 @@ void EvaluateLighting(DirectContext context, MaterialProperties material, float3
 #	if defined(CS_SKIN_SHADING)
 	if (Skin::GetSkinData().skinParams.w > 0.0f) {
 		Skin::SkinDirectLightInput(lightingOutput, context, material);
-		float3 softLightColor = context.lightColor * context.softShadow;
-
 		// SSS fallback for forward skin rendering
 #		if !defined(DEFERRED)
 		const float NdotL = dot(context.worldNormal, context.lightDir);
-		if (HasSoftLighting())
-			lightingOutput.diffuse += softLightColor * GetSoftLightMultiplier(NdotL) * material.rimSoftLightColor;
-
-		if (HasRimLighting())
-			lightingOutput.diffuse += softLightColor * GetRimLightMultiplier(context.lightDir, context.viewDir, context.worldNormal) * material.rimSoftLightColor;
-
-		if (HasBackLighting())
-			lightingOutput.diffuse += softLightColor * saturate(-NdotL) * material.backLightColor;
+		lightingOutput.diffuse += EvaluateSoftLighting(context, material, NdotL);
 #		endif
 		return;
 	}
 #	endif
 	const float NdotL = dot(context.worldNormal, context.lightDir);
 	float3 diffuseLightColor = context.lightColor * context.detailedShadow;
-	float3 softLightColor = context.lightColor * context.softShadow;
-	lightingOutput.diffuse = saturate(NdotL) * diffuseLightColor * Color::VanillaNormalization();
+	lightingOutput.diffuse = LightDisk::DiffuseCosine(NdotL, context.lightDisk) * diffuseLightColor * Color::VanillaNormalization();
 #	if defined(TREE_ANIM)
 	[branch] if (SharedData::foliageLightingSettings.EnableFoliageScattering != 0)
 	{
-		lightingOutput.transmission += material.BaseColor * GetFoliageTransmission(NdotL, dot(context.viewDir, context.lightDir)) * diffuseLightColor * Color::VanillaNormalization();
+		lightingOutput.transmission += material.BaseColor * GetFoliageTransmission(NdotL, dot(context.viewDir, context.lightDir), context.lightDisk) * diffuseLightColor * Color::VanillaNormalization();
 	}
 #	endif
 	[branch] if (HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting))
 	{
-		if (HasSoftLighting())
-			lightingOutput.diffuse += softLightColor * GetSoftLightMultiplier(NdotL) * material.rimSoftLightColor * Color::VanillaNormalization();
-
-		if (HasRimLighting())
-			lightingOutput.diffuse += softLightColor * GetRimLightMultiplier(context.lightDir, context.viewDir, context.worldNormal) * material.rimSoftLightColor * Color::VanillaNormalization();
-
-		if (HasBackLighting())
-			lightingOutput.diffuse += softLightColor * saturate(-NdotL) * material.backLightColor * Color::VanillaNormalization();
+		lightingOutput.diffuse += EvaluateSoftLighting(context, material, NdotL) * Color::VanillaNormalization();
 	}
 
 #	if defined(VANILLA_FRESNEL)
@@ -240,7 +248,7 @@ void EvaluateWetnessLighting(float3 wetnessNormal, DirectContext context, float 
 	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::InitSurfaceWetnessState(wetnessNormal, roughness);
 
 	float3 wetnessSpecular = 0;
-	float3 wetnessThroughput = WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDir, lightDir, lightColor, specularScale, lightingOutput.diffuse, lightingOutput.specular, wetnessSpecular);
+	float3 wetnessThroughput = WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDir, lightDir, lightColor, specularScale, lightingOutput.diffuse, lightingOutput.specular, wetnessSpecular, context.lightDisk);
 #	if defined(TRUE_PBR)
 	if (PBR::IsThinSurfaceMaterial(PBRFlags))
 		lightingOutput.transmission *= wetnessThroughput;
@@ -264,9 +272,9 @@ float3 GetWetnessIndirectLobeWeights(inout IndirectLobeWeights lobeWeights, floa
 
 // Only PBR materials and grass have thin surfaces.
 #if defined(TRUE_PBR) || defined(GRASS_LIGHTING)
-// Foliage passes its own opacity to treat sky occluders as canopy. Other thin surfaces pass 1 for opaque occluders.
+// Foliage uses its own opacity as a canopy proxy. An opacity of 1 treats occluders as opaque.
 float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissionWeight, float3 transmissionNormal,
-	float3 worldPosition, float vertexAO, float skyOccluderOpacity, out float3 transmittedAmbientColor
+	float3 worldPosition, float vertexAO, float skyOccluderOpacity
 #	if defined(IBL) && defined(LIGHTING)
 	,
 	SamplerState iblSampler, bool useStaticIBL
@@ -278,11 +286,9 @@ float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissi
 )
 {
 #	if defined(SKYLIGHTING)
-	// The ordinary diffuse helper biases downward normals upward. Subsurface needs the requested hemisphere.
-	float skylightingDiffuse = SharedData::InInterior ? 1.0f :
-	                                                    saturate(Skylighting::EvaluateDiffuse(skylightingSH, transmissionNormal, Skylighting::GetFadeOutFactor(worldPosition)) /
-																 max(vertexAO, EPSILON_DIVISION));
-	skylightingDiffuse = PBR::GetFoliageShadowVisibility(skylightingDiffuse, skyOccluderOpacity);
+	// Sample the requested hemisphere so backlighting can use downward normals.
+	float skylightingDiffuse = SharedData::InInterior ? 1.0f : saturate(Skylighting::EvaluateDiffuse(skylightingSH, transmissionNormal, Skylighting::GetFadeOutFactor(worldPosition)) / max(vertexAO, EPSILON_DIVISION));
+	float canopyVisibility = PBR::GetFoliageSkyVisibility(skylightingDiffuse, skyOccluderOpacity);
 #	endif
 #	if defined(IBL)
 	if (ImageBasedLighting::UseForDraw()) {
@@ -293,22 +299,21 @@ float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissi
 #		endif
 		{
 #		if defined(SKYLIGHTING) && !defined(INTERIOR)
-			ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ambientColor, -transmissionNormal, skylightingDiffuse);
+			ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ambientColor, -transmissionNormal, canopyVisibility, worldPosition);
 #		else
-			ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, -transmissionNormal);
+			ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, -transmissionNormal, worldPosition);
 #		endif
 		}
 	}
 #	endif
-	transmittedAmbientColor = transmissionWeight * ambientColor;
-	float3 diffuseColor = transmittedAmbientColor;
+	float3 transmittedAmbientColor = transmissionWeight * ambientColor;
 #	if defined(SKYLIGHTING)
 #		if defined(IBL) && !defined(INTERIOR)
 	if (!ImageBasedLighting::UseForDraw())
 #		endif
-		Skylighting::ApplySkylighting(diffuseColor, transmittedAmbientColor, transmissionWeight, skylightingDiffuse);
+		transmittedAmbientColor = Skylighting::ApplyAmbientOcclusion(transmittedAmbientColor, transmissionWeight, canopyVisibility);
 #	endif
-	return diffuseColor;
+	return transmittedAmbientColor;
 }
 #endif
 

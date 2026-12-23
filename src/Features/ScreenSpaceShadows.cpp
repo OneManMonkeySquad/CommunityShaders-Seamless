@@ -128,11 +128,9 @@ void ScreenSpaceShadows::DrawStereoToggles()
 void ScreenSpaceShadows::DrawFoveatedToggle()
 {
 	const FoveatedShadowState foveatedState = ResolveFoveatedShadowState(bendSettings);
-	bool foveatedEnabled = bendSettings.EnableFoveated != 0;
 	{
 		auto foveatedGuard = Util::DisableGuard(!foveatedState.available);
-		if (ImGui::Checkbox(T(TKEY("fov_screen_space_shadows"), "FOV Screen Space Shadows"), &foveatedEnabled))
-			bendSettings.EnableFoveated = foveatedEnabled ? 1u : 0u;
+		Util::CheckboxFlag(T(TKEY("fov_screen_space_shadows"), "FOV Screen Space Shadows"), bendSettings.EnableFoveated);
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(T(TKEY("fov_screen_space_shadows_tooltip"),
@@ -206,15 +204,15 @@ void ScreenSpaceShadows::DrawSettings()
 
 void ScreenSpaceShadows::InvalidateRaymarchShaders()
 {
-	raymarchCS.Reset();
-	raymarchRightCS.Reset();
+	pendingRaymarchShaders.Cancel();
+	raymarchShaders.clear();
+	raymarchRightShaders.clear();
 }
 
 void ScreenSpaceShadows::ClearShaderCache()
 {
-	std::lock_guard lock(raymarchLock);
-	InvalidateRaymarchShaders();
-	stereoSyncCS.Reset();
+	raymarchInvalidateRequested = true;
+	stereoSyncInvalidateRequested = true;
 }
 
 uint ScreenSpaceShadows::GetScaledSampleCount()
@@ -244,31 +242,56 @@ uint ScreenSpaceShadows::GetScaledSampleCount()
 
 ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarch()
 {
-	std::lock_guard lock(raymarchLock);
-	uint scaledSampleCount = GetScaledSampleCount();
+	return GetComputeRaymarchVariant(false);
+}
 
-	if (scaledSampleCount != lastCompiledSampleCount) {
-		lastCompiledSampleCount = scaledSampleCount;
+ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarchVariant(bool a_right)
+{
+	if (raymarchInvalidateRequested.exchange(false))
 		InvalidateRaymarchShaders();
+	pendingRaymarchShaders.Publish();
+	// With nothing queued, a null variant is a failed compile. Retry those once the compile failure
+	// memo has been cleared, which the file watcher does on any shader or include edit.
+	if (!pendingRaymarchShaders.Pending()) {
+		const auto failureGeneration = Util::GetShaderCompileFailureGeneration();
+		if (failureGeneration != raymarchFailureGeneration) {
+			raymarchFailureGeneration = failureGeneration;
+			std::erase_if(raymarchShaders, [](const auto& entry) { return !entry.second; });
+			std::erase_if(raymarchRightShaders, [](const auto& entry) { return !entry.second; });
+		}
 	}
+	const uint scaledSampleCount = GetScaledSampleCount();
+	auto& shaders = a_right ? raymarchRightShaders : raymarchShaders;
+	const auto [slot, inserted] = shaders.try_emplace(scaledSampleCount);
+	if (inserted) {
+		const auto& sampleCount = raymarchSampleCountText.try_emplace(scaledSampleCount, std::format("{}", scaledSampleCount)).first->second;
+		Util::AsyncShaderSet::Defines defines{ { "SAMPLE_COUNT", sampleCount.c_str() } };
+		if (a_right)
+			defines.push_back({ "RIGHT", "" });
+		// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
+		// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
+		if (globals::features::terrainBlending.loaded)
+			defines.push_back({ "TERRAIN_BLENDING", "" });
+		pendingRaymarchShaders.Add(slot->second, L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", std::move(defines));
+	}
+	if (slot->second)
+		return slot->second.get();
 
-	auto sampleCount = std::format("{}", scaledSampleCount);
-	std::vector<std::pair<const char*, const char*>> defines{ { "SAMPLE_COUNT", sampleCount.c_str() } };
-	// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
-	// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
-	if (globals::features::terrainBlending.loaded)
-		defines.push_back({ "TERRAIN_BLENDING", "" });
-	return raymarchCS.Get(L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", defines, "cs_5_0");
+	ID3D11ComputeShader* closest = nullptr;
+	uint distance = UINT_MAX;
+	for (const auto& [count, shader] : shaders) {
+		const uint delta = count > scaledSampleCount ? count - scaledSampleCount : scaledSampleCount - count;
+		if (shader && delta < distance) {
+			closest = shader.get();
+			distance = delta;
+		}
+	}
+	return closest;
 }
 
 ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarchRight()
 {
-	uint scaledSampleCount = GetScaledSampleCount();
-	auto sampleCount = std::format("{}", scaledSampleCount);
-	std::vector<std::pair<const char*, const char*>> defines{ { "SAMPLE_COUNT", sampleCount.c_str() }, { "RIGHT", "" } };
-	if (globals::features::terrainBlending.loaded)
-		defines.push_back({ "TERRAIN_BLENDING", "" });
-	return raymarchRightCS.Get(L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", defines, "cs_5_0");
+	return GetComputeRaymarchVariant(true);
 }
 
 void ScreenSpaceShadows::DrawShadows()
@@ -292,6 +315,13 @@ void ScreenSpaceShadows::DrawShadows()
 	auto dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr;
 	if (!dirLight)
 		return;
+
+	auto* raymarch = GetComputeRaymarch();
+	if (!raymarch) {
+		if (globals::game::isVR)
+			GetComputeRaymarchRight();
+		return;
+	}
 
 	auto& directionNi = dirLight->GetWorldDirection();
 	float3 light = { directionNi.x, directionNi.y, directionNi.z };
@@ -423,11 +453,11 @@ void ScreenSpaceShadows::DrawShadows()
 	float InvTexSizeY = 1.0f / (float)viewportSize[1];
 
 	if (!globals::game::isVR) {
-		DispatchEye(nullptr, GetComputeRaymarch(), 0, lightProjectionF.data(), InvTexSizeX, InvTexSizeY);
+		DispatchEye(nullptr, raymarch, 0, lightProjectionF.data(), InvTexSizeX, InvTexSizeY);
 	} else {
 		{
 			CS_GPU_PASS("SSS::LeftEye");
-			DispatchEye("Left Eye", GetComputeRaymarch(), 0, lightProjectionF.data(), InvTexSizeX, InvTexSizeY);
+			DispatchEye("Left Eye", raymarch, 0, lightProjectionF.data(), InvTexSizeX, InvTexSizeY);
 		}
 
 		auto lightProjectionRightF = CalculateLightProjection(1);
@@ -460,6 +490,8 @@ void ScreenSpaceShadows::DrawStereoSync()
 	std::vector<std::pair<const char*, const char*>> defines{ { "VR", "" }, { "FRAMEBUFFER", "" } };
 	if (globals::features::terrainBlending.loaded)
 		defines.push_back({ "TERRAIN_BLENDING", "" });
+	if (stereoSyncInvalidateRequested.exchange(false))
+		stereoSyncCS.Reset();
 	ID3D11ComputeShader* stereoCS = stereoSyncCS.Get(L"Data\\Shaders\\ScreenSpaceShadows\\StereoSyncCS.hlsl", defines, "cs_5_0");
 	if (!stereoCS)
 		return;
@@ -604,27 +636,16 @@ void ScreenSpaceShadows::PostPrepass()
 			DrawShadows();
 			DrawStereoSync();
 		} else if (bendSettings.Enable) {
-			PrecompileRaymarch();
+			// SeamlessSkyrim: the variant is queued while not drawn (indoors), not on first use. That
+			// was the first outdoor frame after loading indoors: behind a load door the frame is
+			// hidden, through a seamless door the street lacked its contact shadows until the
+			// compile was done. Not at startup: the sample count follows the dynamic resolution,
+			// which an upscaler only sets once in game.
+			GetComputeRaymarch();
 		}
 
 	auto view = screenSpaceShadowsTexture->srv.get();
 	context->PSSetShaderResources(45, 1, &view);
-}
-
-void ScreenSpaceShadows::PrecompileRaymarch()
-{
-	// SeamlessSkyrim: compiled while not drawn (indoors), not on first use. That was the first
-	// outdoor frame after loading indoors: behind a load door the frame is hidden, through a seamless
-	// door it was a ~150 ms stall mid-walk. Not at startup: the sample count follows the dynamic
-	// resolution, which an upscaler only sets once in game. A hint read without the lock; the
-	// compile itself checks again under it.
-	if ((raymarchCS && GetScaledSampleCount() == lastCompiledSampleCount) || raymarchCompiling.exchange(true)) {
-		return;
-	}
-	std::thread([this] {
-		GetComputeRaymarch();
-		raymarchCompiling = false;
-	}).detach();
 }
 
 void ScreenSpaceShadows::LoadSettings(json& o_json)

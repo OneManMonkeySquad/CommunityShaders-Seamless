@@ -21,8 +21,9 @@ The package does not redistribute NVIDIA runtime binaries. Supply
 Initialization or evaluation errors pause NR and appear in the Upscaling panel and
 the existing CommunityShaders log. After correcting the error, use **Retry NR**,
 toggle NR off/on, or clear the shader cache to retry on the next rendered world
-frame. Resource setup also permits a retry. Failed GPU work is retired before
-releasing the failed runtime. There is no per-frame automatic retry.
+frame. Resource setup and a different **Runtime Build** also permit a retry.
+Failed GPU work is retired before releasing the failed runtime. There is no
+per-frame automatic retry.
 
 The Enable switch is disabled while the runtime on disk is one the pass would
 refuse, and its tooltip names the reason and the fix, so a missing file or a
@@ -47,12 +48,14 @@ The controls persist under `Upscaling.neuralRenderingTuning`:
 | UI control               | Config key               | Range                       | OS default | Evaluation parameter            |
 | ------------------------ | ------------------------ | --------------------------- | ---------- | ------------------------------- |
 | Style                    | `style`                  | Style 0 / Style 1 / Style 2 | 0          | `DLSSNR.Style`                  |
-| Intensity                | `intensity`              | 0–2                         | 1.0        | `DLSSNR.Intensity`              |
+| Intensity                | `intensity`              | 0–1                         | 1.0        | `DLSSNR.Intensity`              |
 | Local Tone Strength      | `localToneStrength`      | 0–2                         | 1.0        | `DLSSNR.LocalToneStrength`      |
 | Local Structure Strength | `localStructureStrength` | 0–2                         | 1.0        | `DLSSNR.LocalStructureStrength` |
 | Skin Structure Strength  | `skinStructureStrength`  | -1–2 (-1 displays Auto)     | -1         | `DLSSNR.SkinStructureStrength`  |
 | Colour Strength          | `colorStrength`          | 0–1                         | 0          | none (composite only)           |
 | Use Auto Mask            | `useAutoMask`            | Off / On                    | On         | `DLSSNR.UseAutoMask`            |
+
+Feature 18 clamps Intensity at 1, so settings above 1 load as 1.
 
 Colour Strength is not an evaluation parameter: the composite applies
 `ColorStrength` times the model's per-channel colour shift (its change in each
@@ -64,9 +67,10 @@ The shift is rescaled in linear light to leave luminance alone and fades out as 
 display proxy approaches clipping (peak channel 0.85 to 0.98), because a clipped proxy carries no
 usable colour offset. It is multiplicative, so HDR range above the proxy's white is preserved.
 
-The six evaluation parameters are written in `NR::Runtime::Evaluate()`. Committing a tuning edit
-recreates the Feature 18 handles because the runtime can latch appearance tuning
-during creation. Existing config values are preserved when present. Missing or
+The six evaluation parameters are written in `NR::Runtime::Evaluate()`. The runtime reads style,
+intensity, tone, structure and skin at every evaluate (checked in game on 310.8 and 310.9.16), so
+editing them keeps the Feature 18 handles; only **Use NGX Automatic Mask** recreates them.
+Existing config values are preserved when present. Missing or
 invalid values use the defaults above and are bounded to the documented ranges.
 **Restore NR Defaults** resets all seven controls; **Reset NR History** invalidates
 both eye histories without changing tuning.
@@ -103,11 +107,11 @@ reports whether it suspends the pass and whether history must be reset;
 - **In dialogue, apply Neural Rendering to** (`dialogue.scope`: 0 same as normal, 1
   everything, 2 skin hair and eyes, 3 skin hair eyes and foliage) overrides the material
   scope while dialogue is open. A scope override in any profile binds the by-material lane in
-  every situation, at a cost of about 0.04 ms, because Feature 18 latches the `UIAlpha`
+  every situation, at a cost of about 0.04 ms, because Feature 18 latches the `ControlMask`
   binding at creation: a situation change must never rebuild the eye features. A profile
   with no override keeps the selection the by-material setting gives it; when that setting
-  is off, the lane carries all-ones strengths, which leaves every pixel unprotected, so
-  that frame is unchanged.
+  is off, the lane carries full-strength mask values, which leaves every pixel unchanged
+  where no structure edit is set.
 - **In dialogue, crop** (`dialogue.region`: 0 same as normal, 1 full frame) drops the
   tracked-actor crop while dialogue is open and evaluates the whole view. It needs **Limit to
   Tracked Actor** on. Without an override the crop is untouched: in dialogue the tracked
@@ -225,7 +229,8 @@ profiler over four passes, and reports the fastest low-percentile GPU time per s
 `stabilityRatio` between passes, the cheapest step and the
 largest crop within `kKneeTolerance` of it under `neuralCalibration` in the
 diagnostics. It refuses to run with frame generation on, since frame generation
-paces the frame and skews the GPU zones.
+paces the frame and skews the GPU zones, and it fails while the model runs below
+the eye size, since the forced crop cannot reach it.
 
 Inside the crop the neural result eases in with a smoothstep ramp, so the different
 shading NR gives the crop does not end at a hard seam. The band on each side spans the
@@ -269,6 +274,9 @@ rising `neuralFrames` means the crop keeps moving, and a large
 `neuralResetDrainMs` per frame means those resets are costing real CPU time.
 
 ### Fovea crop
+
+Both crop sources are ignored while **Model Scale** is below 1 without peripheral
+compression, because the model then runs on the whole reduced frame.
 
 **Follow Foveation** (`Upscaling.neuralRenderingTuning.regionFollowFoveation`,
 default on) is the second region source. On VR, while FoveatedRender is active
@@ -372,9 +380,10 @@ is capped at 250 ms, and a non-finite jitter offset or one beyond a pixel reads 
 
 Feature resources and frame parameters are updated in place after creation.
 Appearance tuning is written before creation, and committed UI tuning changes
-recreate the persistent eye handles. A contract change must likewise retire
-queued GPU work before releasing the handles and recreate both eye instances
-when it changes creation-latched parameters.
+recreate the persistent eye handles, as does a settings load, DevBench set or
+restore of defaults that changes one of those values. A contract change must
+likewise retire queued GPU work before releasing the handles and recreate both
+eye instances when it changes creation-latched parameters.
 
 Unsigned, float and resource parameters are written through the public
 `NVSDK_NGX_Parameter::Set` overloads. The runtime sets only parameter names the
@@ -433,43 +442,47 @@ the unfiltered frame and leaves the by-material path off. The by-material path i
 `neuralRenderingTuning.materialStrength`, the eight strengths (`strengthSkin`,
 `strengthHair`, `strengthEyes`, `strengthFoliage`, `strengthLandscape`, `strengthCloth`,
 `strengthMetal` and `strengthOther`, each 0 to 1 where 1 applies NR fully and 0 bypasses it) and `strengthEdgeSoftness` (0 to 4 pixels), binds
-Feature 18's `DLSSNR.UIAlpha` lane. That lane is a graded protection value, not a
-binary mask: alpha 0 applies NR fully, alpha 1 restores the pixel from
-`DLSSNR.Backbuffer`, and a value between the two blends. `strengthEdgeSoftness`
-averages the per-pixel value over a `(2r+1)`-square box, clamped at the eye bounds,
-so a material boundary is soft rather than hard. With the setting off, nothing is
-bound and the shipped null-mask path is emitted exactly as before.
+Feature 18's graded `DLSSNR.ControlMask` lane. The mask is `RGBA8_UNORM`:
+`(strength, 1, structure, 1)`. R scales the blend (`out = input + R * (NR - input)`),
+G scales the tone edit and stays 1, B scales the model's structure edit and takes the
+per-material structure strength (`structureSkin`, `structureHair`, `structureEyes`,
+`structureFoliage`, `structureLandscape`, `structureCloth`, `structureMetal` and
+`structureOther`, each 0 to 1, default 1, full model size only), and A is unused and
+stays 1. Binding any control mask replaces NR's automatic mask; a 1.0 mask equals no
+mask. `strengthEdgeSoftness` averages each material's values over a `(2r+1)`-square
+box, clamped at the eye bounds, so a material boundary is soft rather than hard. With
+by-material off and no structure edit set, nothing is bound and the shipped null-mask
+path is emitted exactly as before.
 
-`CategoryAlphaCS.hlsl` rebuilds one `R8_UNORM` alpha per eye every frame, sized to
-the Feature 18 **output** extent, from the `Masks2` SRV at the same per-eye pixel
-offset `ColorTransferCS.hlsl` uses (`id.xy + EyeOffsetX`). `DLSSNR.Backbuffer` is
-the NR input texture itself (`eye.color`, the R16G16B16A16_FLOAT proxy domain the
-model works in, bound as Color too); a raw scene copy is the wrong colour domain and
-darkens the frame. `DLSSNR.ControlMask` stays null and `UseAutoMask` keeps its
-tuning value, because binding a control mask and `UIAlpha` together can collapse the
-network contribution. The eight `DLSSNR.UIAlphaSubrect*` and
-`DLSSNR.BackbufferSubrect*` keys are written equal to the output subrect at both
-creation and evaluation, so an active crop does not move the alpha: the alpha is
-indexed by the same absolute eye pixel as the NR input, and only the subrect the
-runtime reads it through changes.
+`CategoryMaskCS.hlsl` rebuilds one `RGBA8_UNORM` control mask per eye every frame,
+sized to the Feature 18 **output** extent, from the `Masks2` SRV at the same per-eye
+pixel offset `ColorTransferCS.hlsl` uses (`id.xy + EyeOffsetX`), writing
+`(strength, 1, structure, 1)`. `DLSSNR.UIAlpha` and `DLSSNR.Backbuffer` stay on the
+shipped null path because binding a control mask and `UIAlpha` together can collapse
+the network contribution; `UseAutoMask` keeps its tuning value. The four
+`DLSSNR.ControlMaskSubrect*` keys are written equal to the output subrect at both
+creation and evaluation, so an active crop does not move the mask: the mask is indexed
+by the same absolute eye pixel as the NR input, and only the subrect the runtime reads
+it through changes.
 
 This is a quality control, not a performance one: `NREvaluate` still runs over the
 whole frame at a fixed cost, so masking a material does not save GPU time.
 
-Feature 18 latches the `UIAlpha` binding at creation, so switching `materialStrength`
-on or off recreates the persistent eye features at the single per-frame detection
-point in `DrawBeforeUpscaling`, which also covers a devbench change; a strength or
-softness change only rewrites the per-frame alpha, with no rebuild and no history
-reset. If the deferred material lane is absent or the alpha shader or texture cannot
-be created, the pass logs once and falls back to the shipped unprotected path for the
-session; an NGX or SEH fault with the alpha bound turns the setting off for the
-session without changing the saved value. Both are reported by
+Feature 18 latches the `ControlMask` binding at creation, so switching `materialStrength`
+or a structure edit on or off recreates the persistent eye features at the single
+per-frame detection point in `DrawBeforeUpscaling`, which also covers a devbench change;
+a strength, structure or softness change only rewrites the per-frame mask, with no
+rebuild and no history reset. If the deferred material lane is absent or the mask shader
+or texture cannot be created, the pass logs once and falls back to the shipped
+unprotected path for the session; an NGX or SEH fault with the mask bound turns the
+setting off for the session without changing the saved value. Both are reported by
 `materialStrengthAvailable` on the `neuralRenderingStatus` query.
 
 Test it through devbench: `openshaders.feature set shortName=Upscaling
 settings={"neuralRenderingTuning":{"materialStrength":true,"strengthSkin":0,...}}`,
 then read `materialStrengthAvailable`, `materialStrengthActive`,
-`materialStrengthValues` (None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal) and
+`materialStrengthValues` (None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal),
+`materialStructureValues` (the same order) and
 `materialEdgeSoftness` from `neuralRenderingStatus`, and capture a frame with
 `captureNeuralRendering`.
 
@@ -486,7 +499,7 @@ are at full strength by default, and Characters Only leaves them off.
 debug view that draws the deferred material lane instead of the composited image, so the
 pixels each material covers can be checked on a real character. It adds no pass: the
 existing composite kernel of `ColorTransferCS.hlsl` decodes the same `Masks2` SRV
-`CategoryAlphaCS.hlsl` does and reads a few more cbuffer values, so the setting costs no GPU
+`CategoryMaskCS.hlsl` does and reads a few more cbuffer values, so the setting costs no GPU
 time.
 
 Every pixel whose decoded category is enabled in `materialMapFilter` is drawn; a pixel of a
@@ -504,7 +517,7 @@ strength the by-material path gives it (purple at 0, then blue, green and yellow
 at 1, with a legend bar in the panel), so a material the classification mislabels reads as
 the wrong strength and full strength is not mistaken for an absent lane. The strength view samples the
 pixel's own label and skips the `strengthEdgeSoftness` box average, which approximates the
-alpha `CategoryAlphaCS.hlsl` builds; with every material selected nothing is protected,
+mask `CategoryMaskCS.hlsl` builds; with every material selected nothing is protected,
 so it shows full strength (red) everywhere.
 
 DevBench sets the three keys under `settings.neuralRenderingTuning` and reads
@@ -553,8 +566,18 @@ unless developer mode forces it through for evaluation as described under
 
 The NVIDIA-signed 310.9.16.0 `nvngx_dlssnr.dll` (SHA-256
 `2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F`) is pinned in
-`NR::kValidatedRuntimeSha256`. Any other 310.9.x build is accepted by version only, so it loads in developer
-mode or with **Use This Build Anyway**.
+`NR::kValidatedRuntimeSha256`, and so is the
+[openNR](https://github.com/clshortfuse/openNR) `compat-fp16-310.9.16` rebuild of it (SHA-256
+`CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED`, the profile's reference output,
+also distributed as `nvngx_dlssnr_compat-fp16-310.9.16-cuda13.4.3`). That build is unsigned; it keeps
+NVIDIA's RTX 50 kernels and weights and adds the FP16 kernels RTX 20, 30 and 40 cards need, which the
+NVIDIA build lacks. Its in-game check ran on an RTX 5090, which uses those RTX 50 kernels, so the
+channel order of its RTX 20 to 40 kernels is not verified here. Any other 310.9.x build is accepted by version only, so it loads in
+developer mode or with **Use This Build Anyway**.
+
+No build is preferred automatically: the pass loads the one selected under **Runtime Build**, by default
+the file directly in the Streamline folder. On RTX 50 cards prefer the NVIDIA-signed build; on RTX 20
+to 40 cards use the compat build.
 
 The runtime ships two networks chosen at feature creation by `DLSSNR.Hint.Render.Preset`.
 `Tuning::modelPreset` writes 1 (the original 310.8 network, the default) or 2 (the newest, faster one), and
@@ -671,6 +694,12 @@ pass reprojects that gain through the eye's motion vectors and rebuilds a proxy
 whose luminance ratio is the same gain. Crop, material alpha, tone filtering,
 category strengths and protection all still run, unchanged, for the reused eye;
 only its colours come from its own frame.
+
+The stored gain belongs to the last model frame, so a second reused frame in a
+row has to reach back further than one frame of motion. Every reuse pass writes
+the motion from its pixels to the stored gain, and the next one adds it, sampled
+where this frame's motion lands, to its own. A model frame starts the chain
+again.
 
 The reprojected position takes four bilinear taps of the stored gain. A tap is
 dropped, giving no gain rather than a stale one, when its depth differs by more

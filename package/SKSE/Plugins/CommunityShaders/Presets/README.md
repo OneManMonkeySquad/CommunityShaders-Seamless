@@ -43,7 +43,7 @@ Presets/MyPack/
   logo.png / cover.png / gallery/
 ```
 
-Only the **active** pack's scene files load. Applying another pack swaps the Scene Manager layer to it; a pack without scene files clears it. Your own Scene Manager edits stay in `SceneSettings/SceneManager.json` and always apply on top.
+Scene files of every enabled pack load, stacked in the order they were enabled. Applying a pack whose scene files cover the same settings as an enabled one asks before disabling the conflicting pack; a pack without scene files adds no layer. Your own Scene Manager edits stay in `SceneSettings/SceneManager.json` and always apply on top.
 
 Export writes `version` (`MAJOR.MINOR.PATCH`), `type` (`CS` or `E11`, the pipeline the preset targets) and the transition controls `periodTransitionHours`, `locationTransitionSeconds`, `weatherTransitionScale` and `transitionEase` into the metadata alongside the display fields below. Each applies while the pack is active, unless the user has set their own on the Scene Manager page. Choosing **E11 Preset** also saves the active Effects 11 layout into `effects11/` (`enbseries.ini` + `enbseries/`) and records `effects11.path` in the manifest.
 
@@ -73,4 +73,4 @@ Packs are found under both the Data (VFS) path and the Community Shaders mod's o
 
 When present, `<PackId>.json` can set name, author, version, description, tags, artwork paths (`logo` / `cover` / `screenshots`, relative to the pack folder), and backend paths (`effects11.path`, `backends`). `type` (`CS`, `E11` or `Baseline`) sets which group the pack is listed under; without it the group is inferred from the payloads found. Applying always loads every payload present. Without metadata the UI uses the folder name, ReadMe text, and inferred E11/CS Presets content and artwork.
 
-`sceneControl` (feature short name to `true`) hands features Effects 11 replaces back to Community Shaders. It is the pack's default: the user's own choice for the pack is kept in `SettingsUser.json`, and the manifest is never rewritten for it.
+`sceneControl` (feature short name to `true`) hands features Effects 11 replaces back to Community Shaders. It is the pack's default: the user's own choice for the pack is kept in `SettingsUser.json`, and the manifest is never rewritten for it. In the menu, **Control with Open Shaders** on the feature page, or in the Home page's Needs Attention list, makes the same choice. Physical Sky is not offered there, because it also needs the Post Processing pipeline.

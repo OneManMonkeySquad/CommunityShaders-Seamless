@@ -3,11 +3,16 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/MotionBlur.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
 #include "Common/VRReproject.hlsli"
 #include "Common/VRStereoEffects.hlsli"
+
+#if defined(EXTENDED_HORIZON)
+#	include "Common/ExtendedHorizon.hlsli"
+#endif
 
 typedef VS_OUTPUT PS_INPUT;
 
@@ -39,10 +44,11 @@ static const int binaryIterations = ceil(log2(iterations));
 
 static const float rayLength = 1.0;
 static const float skyDepth = 1.0 - 1e-6;
+static const float nativeReflectionDepth = 0.9999;
 #	ifdef UNIFIED_WATER
 static const float maxValidDepth = skyDepth;
 #	else
-static const float maxValidDepth = 0.9999;
+static const float maxValidDepth = nativeReflectionDepth;
 #	endif
 
 #	if defined(VR)
@@ -91,6 +97,29 @@ float2 ConvertRaySample(float2 raySample, uint eyeIndex, uint2 textureDimensions
 		screenPosition, eyeIndex, textureDimensions, FrameBuffer::DynamicResolutionParams1.xy);
 #	endif
 	return screenPosition;
+}
+
+#	if defined(UNIFIED_WATER) && defined(EXTENDED_HORIZON)
+static const float maxOriginDepth = ExtendedHorizon::Enabled() ? ExtendedHorizon::SkyDepthThreshold : maxValidDepth;
+#	else
+static const float maxOriginDepth = maxValidDepth;
+#	endif
+
+/** Skip the sky behind Extended Horizon water only in the extended reflection range. */
+bool IsSkippedSample(float depth, float2 sampleUV, uint eyeIndex, uint2 textureDimensions)
+{
+	if (depth > maxValidDepth && depth <= skyDepth)
+		return true;
+#	if defined(UNIFIED_WATER) && defined(EXTENDED_HORIZON)
+	bool skip = false;
+	[branch] if (ExtendedHorizon::Enabled() && depth > nativeReflectionDepth && depth <= ExtendedHorizon::SkyDepthThreshold)
+	{
+		skip = NormalTex.SampleLevel(NormalSampler, ConvertRaySample(sampleUV, eyeIndex, textureDimensions), 0).z > 0;
+	}
+	return skip;
+#	else
+	return false;
+#	endif
 }
 
 /** Maps an eye-local ray sample to previous-frame dynamic-resolution SBS coordinates. */
@@ -147,7 +176,7 @@ float4 GetReflectionColor(
 			return 0.0;
 
 		float iterationDepth = FrameBuffer::ToStandardDepth(DepthTex.SampleLevel(DepthSampler, ConvertRaySample(sampleUV, sampleEyeIndex, depthTextureDimensions), 0).x);
-		if (iterationDepth > maxValidDepth && iterationDepth <= skyDepth)
+		if (IsSkippedSample(iterationDepth, sampleUV, sampleEyeIndex, depthTextureDimensions))
 			continue;
 
 		if (saturate((raySample.z - iterationDepth) / SSRParams.y) > 0.0) {
@@ -167,7 +196,7 @@ float4 GetReflectionColor(
 
 				Stereo::ResolveMonoUVForEye(float3(binaryRaySample.xy, FrameBuffer::ToNativeDepth(binaryRaySample.z)), eyeIndex, sampleUV, hitEyeIndex);
 				iterationDepth = FrameBuffer::ToStandardDepth(DepthTex.SampleLevel(DepthSampler, ConvertRaySample(sampleUV, hitEyeIndex, depthTextureDimensions), 0).x);
-				if (iterationDepth > maxValidDepth && iterationDepth <= skyDepth) {
+				if (IsSkippedSample(iterationDepth, sampleUV, hitEyeIndex, depthTextureDimensions)) {
 					if (iterationDepth < binaryRaySample.z)
 						binaryMaxRaySample = binaryRaySample;
 					else
@@ -214,7 +243,7 @@ float4 GetReflectionColor(
 					if (SharedData::InInterior || SharedData::HideSky)
 						return 0.0;
 					float3 reflectionDirectionWS = FrameBuffer::ViewToWorld(reflectionDirection, false, eyeIndex);
-					return float4(SkyReflectionTex.SampleLevel(ColorSampler, reflectionDirectionWS, 0).xyz, fadeFactor * fovWeight);
+					return float4(PreExposure::Encode(SkyReflectionTex.SampleLevel(ColorSampler, reflectionDirectionWS, 0).xyz), fadeFactor * fovWeight);
 				}
 
 				// Resolve final UV in the eye that owns the hit
@@ -248,7 +277,7 @@ float4 GetReflectionColor(
 				if (!FrameBuffer::IsOutsideFrame(reprojectedRaySample.xy))
 					alpha = float4(AlphaTex.SampleLevel(AlphaSampler, ConvertRaySamplePrevious(reprojectedRaySample.xy, finalEyeIndex), 0).xyz, 1.0);
 
-				float3 reflectionColor = color + SSRParams.z * alpha.xyz * alpha.w;
+				float3 reflectionColor = color + SSRParams.z * PreExposure::History(alpha.xyz) * alpha.w;
 				return float4(reflectionColor, fadeFactor * fovWeight);
 			}
 
@@ -295,7 +324,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float nativeDepth = DepthTex.SampleLevel(DepthSampler, depthScreenPosition, 0).x;
 	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
-	[branch] if (depth > maxValidDepth)
+	[branch] if (depth > maxOriginDepth)
 	{
 		return psout;
 	}

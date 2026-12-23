@@ -11,6 +11,7 @@
 #include "Util.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
+#include "Utils/ProjectionMath.h"
 #include "Utils/RenderExtent.h"
 #include "Utils/SettingsControl.h"
 
@@ -102,17 +103,13 @@ void ScreenSpaceGI::DrawSettings()
 	const int previousResourceProfile = settings.ResourceProfile;
 	if (ImGui::BeginTable("ResourcesTable", 2)) {
 		ImGui::TableNextColumn();
-		if (ImGui::RadioButton(T(TKEY("profile_ao_only"), "AO-only Resources"), settings.ResourceProfile == kResourceProfileAOOnly)) {
-			settings.ResourceProfile = kResourceProfileAOOnly;
-		}
+		ImGui::RadioButton(T(TKEY("profile_ao_only"), "AO-only Resources"), &settings.ResourceProfile, kResourceProfileAOOnly);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("profile_ao_only_tooltip"), "Uses less video memory but disables indirect lighting. Requires a game restart to change."));
 		}
 
 		ImGui::TableNextColumn();
-		if (ImGui::RadioButton(T(TKEY("profile_ao_gi"), "AO + GI Resources"), settings.ResourceProfile == kResourceProfileFullGI)) {
-			settings.ResourceProfile = kResourceProfileFullGI;
-		}
+		ImGui::RadioButton(T(TKEY("profile_ao_gi"), "AO + GI Resources"), &settings.ResourceProfile, kResourceProfileFullGI);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("profile_ao_gi_tooltip"), "Enables full indirect lighting at the cost of more video memory. Requires a game restart to change."));
 		}
@@ -444,9 +441,12 @@ void ScreenSpaceGI::DrawDebugSection()
 	BUFFER_VIEWER_NODE(texNoise, debugRescale)
 	BUFFER_VIEWER_NODE(texWorkingDepth, debugRescale)
 	BUFFER_VIEWER_NODE(texPrevGeo, debugRescale)
-	BUFFER_VIEWER_NODE(texRadiance, debugRescale)
+	if (settings.EnableGI) {
+		BUFFER_VIEWER_NODE(texRadiance, debugRescale)
+	}
 	BUFFER_VIEWER_NODE(texAo[0], debugRescale)
 	BUFFER_VIEWER_NODE(texAo[1], debugRescale)
+	BUFFER_VIEWER_NODE(texAoOutput, debugRescale)
 	BUFFER_VIEWER_NODE(texIlY[0], debugRescale)
 	BUFFER_VIEWER_NODE(texIlY[1], debugRescale)
 	BUFFER_VIEWER_NODE(texIlCoCg[0], debugRescale)
@@ -612,7 +612,7 @@ void ScreenSpaceGI::SetupResources()
 			for (uint i = 0; i < mipCount; ++i) {
 				uavDesc.Texture2D.MipSlice = i;
 				DX::ThrowIfFailed(device->CreateUnorderedAccessView(texWorkingDepth->resource.get(), &uavDesc, uavWorkingDepth[i].put()));
-				Util::SetResourceName(uavWorkingDepth[i].get(), "SSGI::WorkingDepth UAV mip%d", i);
+				Util::SetResourceName(uavWorkingDepth[i].get(), "SSGI::WorkingDepth UAV mip%u", i);
 			}
 		}
 
@@ -670,6 +670,10 @@ void ScreenSpaceGI::SetupResources()
 			texAo[1] = eastl::make_unique<Texture2D>(texDesc, "SSGI::AO[1]");
 			texAo[1]->CreateSRV(srvDesc);
 			texAo[1]->CreateUAV(uavDesc);
+
+			texAoOutput = eastl::make_unique<Texture2D>(texDesc, "SSGI::AOOutput");
+			texAoOutput->CreateSRV(srvDesc);
+			texAoOutput->CreateUAV(uavDesc);
 		}
 
 		srvDesc.Format = uavDesc.Format = texDesc.Format = DXGI_FORMAT_R8_UNORM;
@@ -861,11 +865,18 @@ void ScreenSpaceGI::UpdateSB()
 				currentInvView = globals::game::frameBufferCached.GetCameraViewInverse(eyeIndex);
 			}
 
+			float projOffsetX = 0.0f;
+			float projOffsetY = 0.0f;
+			if (globals::game::isVR) {
+				const auto& projOffsets = useUnjitteredCamera ? globals::game::frameBufferCached.GetCameraProjUnjittered(eyeIndex) : globals::game::frameBufferCached.GetCameraProj(eyeIndex);
+				projOffsetX = projOffsets._13;
+				projOffsetY = projOffsets._23;
+			}
+			const auto screenToView = Util::ProjectionMath::MakeScreenToView(proj11, proj22, projOffsetX, projOffsetY, globals::game::isVR);
+
 			data.PrevInvViewMat[eyeIndex] = prevInvView[eyeIndex];
-			data.NDCToViewMul[eyeIndex] = float2{ 2.0f / proj11, -2.0f / proj22 };
-			data.NDCToViewAdd[eyeIndex] = float2{ -1.0f / proj11, 1.0f / proj22 };
-			if (globals::game::isVR)
-				data.NDCToViewMul[eyeIndex].x *= 2;
+			data.NDCToViewMul[eyeIndex] = float2{ screenToView.mulX, screenToView.mulY };
+			data.NDCToViewAdd[eyeIndex] = float2{ screenToView.addX, screenToView.addY };
 
 			prevInvView[eyeIndex] = currentInvView;
 		}
@@ -919,28 +930,21 @@ void ScreenSpaceGI::DrawSSGI()
 	if (auto* sao = BSImagespaceShaderISSAOBlurH)
 		sao->enableSAO = settings.EnableVanillaSSAO;
 
-	if (!(settings.Enabled && ShadersOK())) {
+	if (!(settings.Enabled && ShadersOK()) || globals::state->IsFlatWorldMapOpen()) {
+		queuedResetHistory = true;
 		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
-		if (texAo[outputAoIdx])
-			context->ClearUnorderedAccessViewFloat(texAo[outputAoIdx]->uav.get(), clr);
+		if (texAoOutput)
+			context->ClearUnorderedAccessViewFloat(texAoOutput->uav.get(), clr);
 		if (texIlY[outputIlIdx])
 			context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
 		if (texIlCoCg[outputIlIdx])
 			context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
+		if (texGiSpecular[outputAoIdx])
+			context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
 		return;
 	}
 
 	const bool runILPath = IsGIActive();
-
-	// Full-profile resources stay allocated with GI off, so the composite keeps
-	// sampling these UAVs even though DrawSSGI no longer writes them -- without
-	// this they freeze on the last lit frame instead of reading as AO-only.
-	if (HasGIResources() && !runILPath) {
-		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
-		context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
-		context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
-		context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
-	}
 
 	CS_GPU_PASS("ScreenSpaceGI::SSGI");
 
@@ -1028,7 +1032,7 @@ void ScreenSpaceGI::DrawSSGI()
 			srvs.at(8) = texIlCoCg[inputGITexIdx]->srv.get();
 			srvs.at(9) = texGiSpecular[inputAoTexIdx]->srv.get();
 		}
-		srvs.at(10) = nullptr;
+		srvs.at(10) = Util::GetCurrentSceneDepthSRV();
 
 		uavs.at(0) = runILPath ? texRadianceTemp->uav.get() : nullptr;
 		uavs.at(1) = texAccumFrames[!lastFrameAccumTexIdx]->uav.get();
@@ -1119,6 +1123,7 @@ void ScreenSpaceGI::DrawSSGI()
 			uavs.at(3) = texGiSpecular[!inputAoTexIdx]->uav.get();
 		}
 		uavs.at(4) = texPrevGeo->uav.get();
+		uavs.at(5) = texAoOutput->uav.get();
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -1151,6 +1156,8 @@ void ScreenSpaceGI::DrawSSGI()
 			uavs.at(1) = texIlY[!inputGITexIdx]->uav.get();
 			uavs.at(2) = texIlCoCg[!inputGITexIdx]->uav.get();
 		}
+		if (settings.ResolutionMode == 0)
+			uavs.at(3) = texAoOutput->uav.get();
 
 		const bool useReprojectDebug = globals::features::vr.settings.ReprojectDebugMode == 1 && globals::state->IsDeveloperMode() && reprojectDebugCompute;
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
@@ -1208,6 +1215,8 @@ void ScreenSpaceGI::DrawSSGI()
 			uavs.at(1) = texIlY[!inputGITexIdx]->uav.get();
 			uavs.at(2) = texIlCoCg[!inputGITexIdx]->uav.get();
 		}
+		if (settings.ResolutionMode == 0)
+			uavs.at(3) = texAoOutput->uav.get();
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -1216,6 +1225,9 @@ void ScreenSpaceGI::DrawSSGI()
 
 		inputAoTexIdx = !inputAoTexIdx;
 		inputGITexIdx = !inputGITexIdx;
+		// Upsample writes full-res IL into the other buffer, so the next frame's history must stay on this one.
+		if (runILPath)
+			lastFrameGITexIdx = inputGITexIdx;
 	}
 
 	// upsample
@@ -1231,7 +1243,7 @@ void ScreenSpaceGI::DrawSSGI()
 			srvs.at(4) = texGiSpecular[inputAoTexIdx]->srv.get();
 		}
 
-		uavs.at(0) = texAo[!inputAoTexIdx]->uav.get();
+		uavs.at(0) = texAoOutput->uav.get();
 		if (runILPath) {
 			uavs.at(1) = texIlY[!inputGITexIdx]->uav.get();
 			uavs.at(2) = texIlCoCg[!inputGITexIdx]->uav.get();
@@ -1252,6 +1264,15 @@ void ScreenSpaceGI::DrawSSGI()
 
 	// cleanup
 	resetViews();
+
+	// Full-profile resources stay allocated with GI off, so the composite keeps sampling the published
+	// buffers; clear the ones published this frame or they freeze on the last lit frame.
+	if (HasGIResources() && !runILPath) {
+		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
+		context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
+		context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
+		context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
+	}
 
 	samplers.fill(nullptr);
 	cb = nullptr;

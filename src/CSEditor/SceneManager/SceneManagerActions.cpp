@@ -98,7 +98,7 @@ namespace
 		if (index >= entries.size() || entries[index].source != Source::User ||
 			!SceneSettingsContextRules::EntryBelongsToContext(entries[index], context))
 			throw std::invalid_argument("index must identify a User entry in the requested period; refresh sceneSets first");
-		if (!manager.IsContextEditPreviewActive() && manager.IsContextEditTarget(context, entries[index].featureShortName))
+		if (manager.IsParkedContextEditTarget(context, entries[index].featureShortName))
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		return entries[index];
 	}
@@ -148,10 +148,10 @@ namespace
 		}
 		return { { "featurePaused", Manager::GetSingleton()->IsFeaturePaused(feature) }, { "count", count }, { "paused", paused }, { "userCount", userCount }, { "userPaused", userPaused },
 			{ "activeOverwrites", activeOverwrites }, { "sceneReady", IsSceneReady() },
-			{ "toolbarOpen", SceneSettingsUI::IsFeaturePageEditing(Feature::FindFeatureByShortName(feature)) },
+			{ "toolbarOpen", SceneSettingsUI::IsFeatureToolbarOpen(feature) },
 			{ "previewEditing", Manager::GetSingleton()->IsContextEditing(feature) },
 			{ "previewActive", Manager::GetSingleton()->IsContextEditing(feature) && Manager::GetSingleton()->IsContextEditPreviewActive() },
-			{ "previewPendingEdits", Manager::GetSingleton()->IsContextEditing(feature) && Manager::GetSingleton()->HasPendingContextEdit() } };
+			{ "previewPendingEdits", Manager::GetSingleton()->IsContextEditTarget(context, feature) } };
 	}
 
 	json BlendState(const Feature*, const json&)
@@ -208,7 +208,7 @@ namespace
 		const auto context = ParseContext(args);
 		const auto feature = RequireFeature(args)->GetShortName();
 		const bool paused = args.at("paused").get<bool>();
-		if (!manager.IsContextEditPreviewActive() && manager.IsContextEditTarget(context, feature))
+		if (manager.IsParkedContextEditTarget(context, feature))
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		const auto entries = manager.GetContextEntries(context);
 		std::vector<size_t> indices;
@@ -227,7 +227,7 @@ namespace
 		auto& manager = RequireReady();
 		const auto context = ParseContext(args);
 		const auto feature = RequireFeature(args)->GetShortName();
-		if (!manager.IsContextEditPreviewActive() && manager.IsContextEditTarget(context, feature))
+		if (manager.IsParkedContextEditTarget(context, feature))
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		if (!manager.AddContextSetting(context, feature, args.value("path", std::vector<std::string>{}), args.at("setting").get<std::string>()))
 			throw std::invalid_argument("Setting is unavailable, incompatible or already authored in this context");
@@ -283,7 +283,7 @@ namespace
 		auto& manager = RequireReady();
 		const auto context = ParseContext(args);
 		const auto feature = args.at("feature").get<std::string>();
-		if (!manager.IsContextEditPreviewActive() && manager.IsContextEditTarget(context, feature))
+		if (manager.IsParkedContextEditTarget(context, feature))
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		if (!manager.TombstoneContextSetting(context, feature,
 				args.value("path", std::vector<std::string>{}), args.at("setting").get<std::string>()))
@@ -334,7 +334,7 @@ namespace
 	void ReloadSettings(Feature*, const json&)
 	{
 		auto& manager = RequireReady();
-		if (manager.HasPendingContextEdit())
+		if (manager.HasAnyPendingContextEdit())
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		if (!manager.ReloadSceneSettings())
 			throw std::runtime_error("Scene settings could not be reloaded");
@@ -374,7 +374,7 @@ namespace
 
 void SceneManager::RegisterUxActions()
 {
-	FEATURE_RENDER_QUERY("exportBaseSettings", "List exportable Base Settings paths for one loaded feature. Args: feature=shortName. Returns path and label; arrays are exported whole. No files are changed.",
+	FEATURE_QUERY("exportBaseSettings", "List exportable Base Settings paths for one loaded feature. Args: feature=shortName. Returns path and label; arrays are exported whole. No files are changed.",
 		([](const Feature*, const json& args) {
 			auto* feature = RequireFeature(args);
 			if (!feature->UsesMainSettings())
@@ -386,7 +386,7 @@ void SceneManager::RegisterUxActions()
 				result.push_back({ { "path", setting.path }, { "label", setting.label } });
 			return result;
 		}));
-	FEATURE_RENDER_COMMAND("exportBaseSettings", "Export selected settings into an upstream-compatible Base Settings preset, excluding applied scene values. Args: packName, feature=shortName, settings=[JSON pointer paths from exportBaseSettings query], optional removeSettings=[paths]. Preserves other file keys and pack metadata. Legacy imports are not export destinations; use a new preset name. Original legacy files are never written by export. New standalone Base Settings packs enable automatically. Does not save the main settings file.",
+	FEATURE_COMMAND("exportBaseSettings", "Export selected settings into an upstream-compatible Base Settings preset, excluding applied scene values. Args: packName, feature=shortName, settings=[JSON pointer paths from exportBaseSettings query], optional removeSettings=[paths]. Preserves other file keys and pack metadata. Legacy imports are not export destinations; use a new preset name. Original legacy files are never written by export. New standalone Base Settings packs enable automatically. Does not save the main settings file.",
 		([](Feature*, const json& args) {
 			auto* feature = RequireFeature(args);
 			json values;
@@ -399,21 +399,21 @@ void SceneManager::RegisterUxActions()
 			if (!catalog.Refresh())
 				throw std::runtime_error("Could not apply exported Base Settings");
 		}));
-	FEATURE_RENDER_QUERY("sceneLayerSummary",
+	FEATURE_QUERY("sceneLayerSummary",
 		"Read the Manage Settings source layer across all saved periods. Args: source=user|overwrite, type=all|interior|timeOfDay|weather|location (all default), optional target object using sceneSets context args to narrow to one target. The target period is ignored. Returns total and paused. Requires a loaded player cell; no settings are changed.",
 		([](const Feature*, const json& args) -> json {
 			const auto summary = RequireReady().GetEntryLayerSummary(ParseEntryLayerSource(args), ParseEntryLayerScope(args));
 			return { { "total", summary.total }, { "paused", summary.paused } };
 		}));
-	FEATURE_RENDER_COMMAND("setSceneLayerPaused",
+	FEATURE_COMMAND("setSceneLayerPaused",
 		"Pause or resume the Manage Settings source layer. Args: source=user|overwrite, paused=boolean, type=all|interior|timeOfDay|weather|location (all default), optional target object using sceneSets context args. Acts across all saved periods; a target period is ignored. User pause state persists; overwrite pauses preview until the editor or main menu Save. Refuses any unsaved retained scene draft and invalidates a clean retained draft. Verify sceneLayerSummary and live values afterward.",
 		([](Feature*, const json& args) {
 			auto& manager = RequireReady();
-			if (manager.HasPendingContextEdit())
+			if (manager.HasAnyPendingContextEdit())
 				throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 			manager.SetEntryLayerPaused(ParseEntryLayerSource(args), args.at("paused").get<bool>(), ParseEntryLayerScope(args));
 		}));
-	FEATURE_RENDER_QUERY("presets",
+	FEATURE_QUERY("presets",
 		"List unified preset packs and current selection. Args: none. Returns activePack, enabled baselinePacks in precedence order, baselineOrder including disabled packs, and packs with id/name/version, valid/error, scene/form/Baseline payload flags, enabled scene state, automatic startup activation and conflict blockers. This reads the current catalog; refresh through managePreset action=refresh.",
 		([](const Feature*, const json&) -> json {
 			auto& catalog = UnifiedPresetCatalog::GetSingleton();
@@ -425,8 +425,8 @@ void SceneManager::RegisterUxActions()
 					{ "baselineEnabled", catalog.IsBaselineEnabled(pack.id) }, { "sceneEnabled", catalog.IsScenePackEnabled(pack.id) }, { "conflicts", catalog.GetConflictingPacks(pack.id) } });
 			return { { "activePack", catalog.GetActivePackId() }, { "baselinePacks", catalog.GetBaselinePackIds() }, { "baselineOrder", catalog.GetBaselinePackOrder() }, { "packs", packs }, { "automatic", catalog.GetAutomaticPresets() } };
 		}));
-	FEATURE_RENDER_COMMAND("managePreset",
-		"Use the Presets page production paths. Args: action=refresh|apply|disable|delete|removeBaseline|raiseBaseline|lowerBaseline|automatic, id for pack actions; disable with id disables all of that pack's layers, without id disables the active scene pack. Manual enable and disable choices expire when discovery sees the pack uninstalled. delete disables a library pack and moves its folder into the hidden deleted-presets library; the legacy game/Data install cannot be deleted. saveCurrent=boolean for apply (true default), replaceConflicts=true prioritizes the chosen scene preset across restarts until discovery sees it uninstalled. raiseBaseline/lowerBaseline also retain priority for disabled packs. automatic requires enabled=boolean and controls startup discovery for both scene and Base Settings presets; scenes reject conflicts, Base Settings layer together. Requires a loaded player cell except for automatic. Selection changes refuse an unsaved retained scene draft. Verify with presets and live feature queries.",
+	FEATURE_COMMAND("managePreset",
+		"Use the Presets page production paths. Args: action=refresh|apply|disable|delete|removeBaseline|raiseBaseline|lowerBaseline|automatic, id for pack actions; disable with id disables all of that pack's layers, without id disables the active scene pack. Manual enable and disable choices expire when startup finds the pack uninstalled. delete disables a library pack and moves its folder into the hidden deleted-presets library; the legacy game/Data install cannot be deleted. saveCurrent=boolean for apply (true default), replaceConflicts=true gives the chosen scene preset priority over currently installed conflicts. raiseBaseline/lowerBaseline also retain priority for disabled packs. automatic requires enabled=boolean and controls startup discovery for both scene and Base Settings presets. New installs take priority. When Auto Apply discovers multiple new presets together, those supplying a rendering pipeline take priority within that group. Shipped default presets require manual activation. Requires a loaded player cell except for automatic. Selection changes refuse an unsaved retained scene draft. Verify with presets and live feature queries.",
 		[](Feature*, const json& args) {
 			auto& catalog = UnifiedPresetCatalog::GetSingleton();
 			const auto action = args.at("action").get<std::string>();
@@ -460,7 +460,7 @@ void SceneManager::RegisterUxActions()
 	FEATURE_QUERY("currentLocations",
 		"Read the current location targets in resolver order, from general to specific. Args: none. Returns type, formKey, name, editorId and formId. Includes the parent-location chain; only the innermost location supplies location-type keywords. Worldspace membership follows the exterior cell.",
 		CurrentLocations);
-	FEATURE_RENDER_QUERY("presetSceneSettings",
+	FEATURE_QUERY("presetSceneSettings",
 		"Read compatible scene settings from one installed preset, including inactive legacy imports. Args: id from presets query. Returns stable key, scene label, feature, setting and value. No files or selections are changed. Use keys with copyPresetSettings.",
 		([](const Feature*, const json& args) -> json {
 			auto& manager = RequireReady();
@@ -471,7 +471,7 @@ void SceneManager::RegisterUxActions()
 						{ "feature", setting.entry.featureShortName }, { "setting", setting.entry.displayName }, { "value", setting.entry.value } });
 			return result;
 		}));
-	FEATURE_RENDER_COMMAND("copyPresetSettings",
+	FEATURE_COMMAND("copyPresetSettings",
 		"Copy selected installed-preset scene values to matching User Settings, including inactive legacy presets. Args: id, settings=[stable keys from presetSceneSettings], overwrite=boolean (false default keeps existing User Settings). Original preset files are unchanged. Logical controls copy together; a conflict skips the whole control unless overwrite is true. Pending scene drafts block copying. Verify sceneSets afterward.",
 		([](Feature*, const json& args) {
 			auto& manager = RequireReady();
@@ -480,7 +480,7 @@ void SceneManager::RegisterUxActions()
 			if (result.cancelled)
 				throw std::runtime_error("Preset copy was refused or could not be saved");
 		}));
-	FEATURE_RENDER_COMMAND("copyPresetRecords",
+	FEATURE_COMMAND("copyPresetRecords",
 		"Copy selected preset record values into personal OS Editor JSON files. Args: id, file=relative Forms payload path, settings=[JSON pointer leaves], overwrite=false skips existing personal values, true replaces selected personal values. Preset files remain unchanged. Refuses unsaved scene drafts, unsaved record edits, invalid paths and unreadable documents; failed writes or record loads roll back personal files. Saves immediately without global Save.",
 		([](Feature*, const json& args) {
 			auto& manager = RequireReady();
@@ -491,7 +491,7 @@ void SceneManager::RegisterUxActions()
 			if (!FormEditSources::CopyPresetSettings(args.at("id").get<std::string>(), selection, args.value("overwrite", false)))
 				throw std::runtime_error("Preset record copy was refused or could not be saved");
 		}));
-	FEATURE_RENDER_COMMAND("editPresetSetting",
+	FEATURE_COMMAND("editPresetSetting",
 		"Edit one existing preset value through Manage Preset. Args: id, file=relative payload path, setting=JSON pointer, expected=original JSON value, value=new JSON value. Supports Base Settings, scene files, form files and legacy imports. Saves immediately and reapplies enabled layers. Refuses stale values, incompatible types, pending scene drafts and conflicts with another enabled scene preset; failed reapplication rolls back the file. Refresh preset contents afterward.",
 		([](Feature*, const json& args) {
 			RequireReady();
@@ -501,7 +501,7 @@ void SceneManager::RegisterUxActions()
 			if (result != PresetContent::SettingEditResult::Changed && result != PresetContent::SettingEditResult::Unchanged)
 				throw std::runtime_error(std::format("Preset value edit was refused or failed: {}", magic_enum::enum_name(result)));
 		}));
-	FEATURE_RENDER_COMMAND("deletePresetSettings",
+	FEATURE_COMMAND("deletePresetSettings",
 		"Delete selected settings or one backing file through preset management. Args: id, file=relative payload path, settings=[JSON pointer paths], entireFile=boolean (false default). Legacy originals change only through this explicit destructive action. Pending scene drafts block deletion; failed reapplication restores the source. Refresh presets afterward.",
 		([](Feature*, const json& args) {
 			RequireReady();
@@ -513,7 +513,7 @@ void SceneManager::RegisterUxActions()
 		"Read current scene entries and mode, including an active toolbar's unsaved preview. Args: type=interior|timeOfDay|weather|location; period=Normal|Dawn|Sunrise|Day|Sunset|Dusk|Night (Normal default, named period required for timeOfDay, only Normal for interior). Weather/location require formKey=SPID; location requires locationType=Worldspace|Region|LocationType|Location|Cell. Returns every period and ownership layer, with source, deleted tombstones, values and indices. selectedPeriod marks the requested set. Refresh indices after structural mutations, preview suspension or resume. timeOfDayEnabled selects the active weather/location set without deleting the other set.",
 		SceneSets);
 	FEATURE_QUERY("featureScenePauseState",
-		"Read one feature's counts, session-only featurePaused, and retained toolbar state. Args: feature=shortName plus sceneSets context args. count/paused cover both sources; userCount/userPaused cover editable User entries; activeOverwrites counts unpaused, nondeleted mod entries. toolbarOpen reports the visible enabled toolbar; previewEditing identifies its retained draft, previewActive its applied preview, and previewPendingEdits changes awaiting explicit Save. No settings are changed.",
+		"Read one feature's counts, session-only featurePaused, and retained toolbar state. Args: feature=shortName plus sceneSets context args. count/paused cover both sources; userCount/userPaused cover editable User entries; activeOverwrites counts unpaused, nondeleted mod entries. toolbarOpen reports the remembered per-feature toolbar state. previewEditing and previewActive identify the current preview. previewPendingEdits includes hidden edits for the requested feature and context. No settings are changed.",
 		FeaturePauseState);
 	FEATURE_QUERY("blendState",
 		"Read sceneReady, game hour, climate-derived periodFactors, and currentWeather/previousWeather FormIDs with weatherBlend. Args: none. Does not advance time or change weather.",
@@ -524,13 +524,13 @@ void SceneManager::RegisterUxActions()
 	FEATURE_QUERY("copySceneCandidates",
 		"Preview a whole-context copy without changing settings. Args: source and destination objects using sceneSets context args. Returns setting identity, value, destinationValue, compatible, conflicts and rejection. Unpaused destination overwrites can reject candidates. Use before copySceneSettings.",
 		CopyCandidates);
-	FEATURE_RENDER_COMMAND("openFeatureSceneToolbar",
-		"Open a loaded feature's scene toolbar. Args: feature=shortName. Navigate to that feature's menu page to see it. Opens Interior indoors or the current Weather outdoors, falling back to the current Location when that layer is unsupported. Features with page-scoped actions limit scene summaries, pause, delete and copy to that page. Edits preview without persisting until saveFeatureSceneEdit. Navigating away retains the toolbar and scene selection but discards unsaved changes; returning reopens the saved context. Closing also discards unsaved changes; changing scene context asks for discard confirmation. Does not start weather/time playback.",
+	FEATURE_COMMAND("openFeatureSceneToolbar",
+		"Open a loaded feature's scene toolbar. Args: feature=shortName. Navigate to that feature's menu page to see it. Opens Interior indoors or the current Weather outdoors, falling back to the current Location when that layer is unsupported. Features with page-scoped actions limit scene summaries, pause, delete and copy to that page. Edits preview without persisting until saveFeatureSceneEdit. Each feature remembers its toolbar across tabs and navigation. Closing the toolbar or changing context retains its draft until Skyrim exits. Does not start weather/time playback.",
 		OpenFeatureToolbar);
-	FEATURE_RENDER_COMMAND("openFeatureSceneEditor",
+	FEATURE_COMMAND("openFeatureSceneEditor",
 		"Alias for openFeatureSceneToolbar. Args: feature=shortName. Opens or resumes the retained draft on the feature's main menu page without saving it.",
 		OpenFeatureToolbar);
-	FEATURE_RENDER_COMMAND("saveFeatureSceneEdit",
+	FEATURE_COMMAND("saveFeatureSceneEdit",
 		"Press the retained feature toolbar's Save. Args: feature=shortName. Requires its active preview. Atomically saves its User entries, scene mode, and preset pauses; a failed write leaves the draft available for retry. Verify featureScenePauseState previewPendingEdits and sceneSets.",
 		[](Feature*, const json& args) {
 			auto& manager = RequireReady();
@@ -539,10 +539,10 @@ void SceneManager::RegisterUxActions()
 			if (!manager.SaveContextEdit())
 				throw std::runtime_error(T("feature.scene_manager.edit.save_failed", "Could not save scene settings. Your unsaved changes are kept. Try Save again."));
 		});
-	FEATURE_RENDER_COMMAND("hideFeatureSceneToolbar",
-		"Close the scene toolbar, discard unsaved changes and stop its environment preview. Args: none. Explicitly saved User entries and preset pauses remain unchanged. Verify featureScenePauseState and sceneSets afterward.",
+	FEATURE_COMMAND("hideFeatureSceneToolbar",
+		"Close the active feature toolbar and stop its environment preview. Args: none. Reopening it restores its selected context and unsaved edits for this game session. Verify featureScenePauseState and sceneSets afterward.",
 		[](Feature*, const json&) { SceneSettingsUI::HideFeaturePageEditing(); });
-	FEATURE_RENDER_COMMAND("setEnvironmentPreviewPlaying",
+	FEATURE_COMMAND("setEnvironmentPreviewPlaying",
 		"Press the retained feature toolbar's Play or Stop. Args: playing=boolean, feature=shortName required for Play. Locks selected weather/time and can travel to a location. Stop restores prior controls without rewinding the hour. Does not save scene entries. Verify environmentPreviewState.",
 		[](Feature*, const json& args) {
 			const bool playing = args.at("playing").get<bool>();
@@ -584,7 +584,7 @@ void SceneManager::RegisterUxActions()
 	FEATURE_COMMAND("setSceneMode",
 		"Persist which saved set a weather or location resolves. Args: type=weather|location, formKey=SPID, timeOfDayEnabled=boolean; location also requires locationType. Does not copy, convert or delete entries. Verify with sceneSets.",
 		SetSceneMode);
-	FEATURE_RENDER_COMMAND("reloadSceneSettings",
+	FEATURE_COMMAND("reloadSceneSettings",
 		"Reload personal and active-preset scene files through the production validated reload. Args: none; requires a loaded player cell. Refuses an unsaved retained toolbar draft or unreadable personal document; a clean draft is invalidated. Does not save a toolbar draft. Verify sceneSets and live feature values afterward.",
 		ReloadSettings);
 }

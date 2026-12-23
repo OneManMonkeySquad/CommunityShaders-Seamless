@@ -117,8 +117,8 @@ void LensFlare::DrawSettings()
 
 	// Threshold
 	ImGui::SeparatorText(T("feature.post_processing.lens_flare.threshold", "Threshold"));
-	ImGui::SliderFloat(T("feature.post_processing.lens_flare.threshold_ev", "Threshold (EV100)"), &settings.ThresholdEV, -7.0f, 23.0f, "%+.2f EV100");
-	tooltip(T("feature.post_processing.lens_flare.tooltip_threshold_ev", "Brightness threshold in EV100 (0 EV100 = 0.125 linear luminance)."));
+	ImGui::SliderFloat(T("feature.post_processing.lens_flare.threshold_ev", "Threshold (Neutral EV100)"), &settings.ThresholdEV, -7.0f, 23.0f, "%+.2f EV100");
+	tooltip(T("feature.post_processing.lens_flare.threshold_ev_hint", "Threshold on the RGB average before exposure. EV100 denotes equivalent neutral luminance on the Physical Sky / Linear Lighting scale: 0 EV100 = approximately RGB 0.125 = 0.125 cd/m2 for neutral gray (K = 12.5). Colored pixels are not thresholded by luminance."));
 	ImGui::SliderFloat(T("feature.post_processing.lens_flare.threshold_range", "Threshold Range"), &settings.ThresholdRange, 0.01f, 5.0f, "%.3f");
 	tooltip(T("feature.post_processing.lens_flare.tooltip_threshold_range", "Fade range for the threshold cutoff"));
 
@@ -597,7 +597,7 @@ void LensFlare::DrawFast(TextureInfo& inout_tex, LensFlareCB& data)
 	};
 
 	// === Pass 2: Ghost + Halo — half res → half res ===
-	if (!debugsettings.disableGhosts && AllShadersReady({ &ghostHaloCS })) {
+	{
 		data.OutputWidth = (float)halfW;
 		data.OutputHeight = (float)halfH;
 		data.InputWidth = (float)halfW;
@@ -723,12 +723,6 @@ void LensFlare::DrawQuality(TextureInfo& inout_tex, LensFlareCB& data)
 	if (groups.empty()) {
 		// Quality mode or no Ultra groups: single pass with global KernelScale
 		groups.push_back({ settings.KernelScale, data.ActiveGhostMask });
-	}
-
-	if (debugsettings.disableGhosts) {
-		const FLOAT clearColor[4] = { 0.f, 0.f, 0.f, 0.f };
-		context->ClearUnorderedAccessViewFloat(texGhostHalo->uav.get(), clearColor);
-		return;
 	}
 
 	for (size_t i = 0; i < bokehFFTCache.size(); ++i) {
@@ -859,6 +853,7 @@ void LensFlare::Draw(TextureInfo& inout_tex)
 	LensFlareCB data = {};
 	data.ThresholdLevel = std::exp2f(settings.ThresholdEV - 3.0f);  // EV100 → linear luminance
 	data.ThresholdRange = settings.ThresholdRange;
+	data.DisableThreshold = debugsettings.disableThreshold;
 	data.GhostStrength = settings.GhostStrength;
 	data.GhostChromaShift = settings.GhostChromaShift;
 	data.HaloStrength = settings.HaloStrength;
@@ -921,7 +916,7 @@ void LensFlare::Draw(TextureInfo& inout_tex)
 	context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
 
 	// === Pass 1: Threshold — full res input → half res output ===
-	if (!debugsettings.disableThreshold && AllShadersReady({ &thresholdCS })) {
+	{
 		data.OutputWidth = (float)halfW;
 		data.OutputHeight = (float)halfH;
 		data.InputWidth = (float)fullW;
@@ -940,8 +935,11 @@ void LensFlare::Draw(TextureInfo& inout_tex)
 	}
 
 	// === Ghost + Halo generation (mode-dependent) ===
-	if ((mode == GhostMode::Quality || mode == GhostMode::Ultra) &&
-		FFTShadersReady(NormaliseFFTResolution(settings.FFTResolution))) {
+	if (debugsettings.disableGhosts) {
+		const FLOAT clearColor[4]{};
+		context->ClearUnorderedAccessViewFloat(texGhostHalo->uav.get(), clearColor);
+	} else if ((mode == GhostMode::Quality || mode == GhostMode::Ultra) &&
+			   FFTShadersReady(NormaliseFFTResolution(settings.FFTResolution))) {
 		DrawQuality(inout_tex, data);
 	} else {
 		DrawFast(inout_tex, data);

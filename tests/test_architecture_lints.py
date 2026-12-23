@@ -12,6 +12,7 @@ class ArchitectureLintTests(unittest.TestCase):
             "src/Features/Effects11.cpp": 2,
             "src/Features/Effects11/EffectManager.cpp": 1,
             "src/Features/Effects11/Effects/Effect.cpp": 1,
+            "src/Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.cpp": 4,
         }
         found = {}
         for path in sorted((ROOT / "src").rglob("*")):
@@ -33,6 +34,67 @@ class ArchitectureLintTests(unittest.TestCase):
                 continue
             if idiom.search(path.read_text(encoding="utf-8", errors="replace")):
                 offenders.append(path.relative_to(ROOT).as_posix())
+        self.assertEqual(offenders, [])
+
+    def test_screen_size_comes_from_the_render_target_not_graphics_state(self):
+        # In VR graphicsState->screenWidth/Height is the desktop preview window: use globals::state->screenSize.
+        idiom = re.compile(r"graphicsState\s*(?:->|\.)\s*screen(?:Width|Height)")
+        offenders = []
+        for path in sorted((ROOT / "src").rglob("*")):
+            if path.suffix not in {".cpp", ".h"}:
+                continue
+            code = "\n".join(line for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if not line.lstrip().startswith("//"))
+            if idiom.search(code):
+                offenders.append(path.relative_to(ROOT).as_posix())
+        self.assertEqual(offenders, [])
+
+    # Classes whose VR layout differs from the flat one (or sits at offset 0): GetRuntimeData() reads the wrong
+    # bytes in VR. Receivers are matched by variable name.
+    VR_LAYOUT_RECEIVERS = re.compile(r"\b(?:\w*[sS]hadowState|\w*[cC]amera|\w*[iI]mageSpaceManager)(?:->|\.)GetRuntimeData\(\)")
+    VR_BRANCH_MARKERS = re.compile(r"isVR|IsVR|GetVRRuntimeData|GET_INSTANCE_MEMBER|GET_CROSSVR_RUNTIME_MEMBER")
+    VR_BRANCH_WINDOW = 6
+    # Members at the same offset in both layouts, so the flat accessor is correct in VR.
+    VR_LAYOUT_SAFE = re.compile(r"GetRuntimeData\(\)\.(?:PSResourceModifiedBits)\b")
+    # Reads reached only on flat (an isVR early return or else branch further than the window above), keyed by file
+    # and exact line so edits elsewhere do not shift them.
+    FLAT_ONLY_READS = {
+        "src/Features/InteriorSunWindows.cpp": {
+            "auto& state = globals::game::shadowState->GetRuntimeData();",
+            "auto& depth = camera.GetRuntimeData().worldToCam[2];",
+        },
+    }
+
+    def test_flat_runtime_data_is_not_read_without_a_vr_branch(self):
+        # NiCamera, PlayerCamera and ImageSpaceManager have VR offset 0; RendererShadowState moves members.
+        offenders = []
+        for path in sorted((ROOT / "src").rglob("*")):
+            if path.suffix not in {".cpp", ".h"}:
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for index, line in enumerate(lines):
+                if line.lstrip().startswith("//") or not self.VR_LAYOUT_RECEIVERS.search(line):
+                    continue
+                relative = path.relative_to(ROOT).as_posix()
+                if self.VR_LAYOUT_SAFE.search(line) or line.strip() in self.FLAT_ONLY_READS.get(relative, ()):
+                    continue
+                window = lines[max(0, index - self.VR_BRANCH_WINDOW) : index + 1]
+                if not any(self.VR_BRANCH_MARKERS.search(text) for text in window):
+                    offenders.append(f"{relative}:{index + 1}")
+        self.assertEqual(offenders, [])
+
+    def test_render_target_counts_are_not_flat_totals(self):
+        # VR has more render targets and depth stencils than flat (VR sun passes use depth targets 17 and 18), so
+        # a bound against kTOTAL rejects them: use Util::GetRenderTargetCount() / GetDepthStencilCount() (Utils/D3D.h).
+        # Equality against kTOTAL is a "none" marker, and kTOTAL is a real target in VR, so only bounds are flagged.
+        total = r"RE::RENDER_TARGETS(?:_DEPTHSTENCIL)?::kTOTAL"
+        idiom = re.compile(rf"(?:[<>]=?\s*{total}\b)|(?:\b{total}\s*[<>]=?)")
+        offenders = []
+        for path in sorted((ROOT / "src").rglob("*")):
+            if path.suffix not in {".cpp", ".h"}:
+                continue
+            for index, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines()):
+                if not line.lstrip().startswith("//") and idiom.search(line):
+                    offenders.append(f"{path.relative_to(ROOT).as_posix()}:{index + 1}")
         self.assertEqual(offenders, [])
 
     def test_shaders_use_the_shared_eye_count(self):
@@ -70,7 +132,6 @@ class ArchitectureLintTests(unittest.TestCase):
         "PhysicalLensFlare": "eye-local",
         "PhysicalLensImaging": "eye-local",
         "ColorGrading": "per-pixel",
-        "LUT": "per-pixel",
         "HistogramAutoExposure": "global",
         "CODBloom": "stereo",
         "PhysicalGlare": "eye-local",
@@ -94,6 +155,12 @@ class ArchitectureLintTests(unittest.TestCase):
         for source in ("PhysicalLens", "PhysicalGlare"):
             text = (ROOT / f"src/Features/PostProcessing/{source}.cpp").read_text(encoding="utf-8")
             self.assertIn("eyeCount", text, f"{source} eye-local shaders need the per-eye dispatch loop")
+
+    def test_workflows_pin_one_hlslkit_commit(self):
+        # A copy left behind on a bump tests or ships against a different compiler wrapper.
+        pins = {pin for path in (ROOT / ".github").rglob("*.y*ml")
+                for pin in re.findall(r"hlslkit\.git@(\w+)", path.read_text(encoding="utf-8"))}
+        self.assertEqual(len(pins), 1, pins)
 
 
 if __name__ == "__main__":

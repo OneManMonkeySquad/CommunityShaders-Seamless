@@ -4,10 +4,12 @@
 
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 
+#include <ankerl/unordered_dense.h>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 using Catch::Approx;
+using ShadowCasterManager::AnyPointMovedPast;
 using ShadowCasterManager::CasterChangedSinceBake;
 using ShadowCasterManager::CompositeSkipsCaster;
 using ShadowCasterManager::CountsTowardPoseLatch;
@@ -20,6 +22,7 @@ using ShadowCasterManager::FlickerRadiusTolerance;
 using ShadowCasterManager::FrameTimePercentile;
 using ShadowCasterManager::HashCombine;
 using ShadowCasterManager::HashCombineFloat;
+using ShadowCasterManager::HeadingTurnedPast;
 using ShadowCasterManager::HeldFlickerRadius;
 using ShadowCasterManager::HeldLightYields;
 using ShadowCasterManager::HemisphereSeamMargin;
@@ -34,20 +37,27 @@ using ShadowCasterManager::kTileScaleFloor;
 using ShadowCasterManager::kVanillaShadowSliceCount;
 using ShadowCasterManager::MovingUntil;
 using ShadowCasterManager::NoteObjectMove;
+using ShadowCasterManager::NoteOwnerMove;
 using ShadowCasterManager::ObjectMotion;
 using ShadowCasterManager::ObjectMovingUntil;
-using ShadowCasterManager::PlayerProtectionCap;
+using ShadowCasterManager::OwnerMotionKey;
+using ShadowCasterManager::OwnerMotionUntil;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
+using ShadowCasterManager::RimPastReach;
 using ShadowCasterManager::ShadowFadeAlpha;
+using ShadowCasterManager::SharedRimHash;
 using ShadowCasterManager::SliceCappedLightCount;
 using ShadowCasterManager::SlotHeldScore;
 using ShadowCasterManager::SphereWhollyBehindPlane;
+using ShadowCasterManager::SplitBakeWithin;
 using ShadowCasterManager::StallBucket;
+using ShadowCasterManager::SteadyBakeReach;
 using ShadowCasterManager::SteadyScoreFade;
 using ShadowCasterManager::TileScaleForCoverage;
 using ShadowCasterManager::TileScaleTarget;
+using ShadowCasterManager::WarpEdgeShiftPx;
 using ShadowCasterManager::WithinFlickerReach;
 
 namespace
@@ -57,6 +67,20 @@ namespace
 	{
 		return texels / kShadowSizeToTexels;
 	}
+}
+
+TEST_CASE("Point shadow atlas resizes preserve authored bias and small-tile protection", "[scm][atlas]")
+{
+	using namespace ShadowCasterManager;
+	for (const float scale : { kTileScaleFull, kTileScaleHalf, kTileScaleQuarter, kTileScaleEighth, kTileScaleSixteenth }) {
+		CAPTURE(scale);
+		const float authoredBias = 25.0f * kShadowDepthBiasUnit;
+		REQUIRE(PointShadowBiasForUpload(authoredBias, scale) / scale == Approx(authoredBias));
+		REQUIRE(PointShadowBiasForUpload(kShadowDepthBiasUnit, scale) == kShadowDepthBiasUnit);
+		REQUIRE(PointShadowBiasForUpload(0.5f * kShadowDepthBiasUnit, scale) == 0.5f * kShadowDepthBiasUnit);
+		REQUIRE(PointShadowBiasForUpload(0.0f, scale) == 0.0f);
+	}
+	REQUIRE(PointShadowBiasForUpload(2.0f * kShadowDepthBiasUnit, kTileScaleQuarter) == kShadowDepthBiasUnit);
 }
 
 TEST_CASE("TileScaleTarget picks the smallest class meeting the target", "[scm]")
@@ -180,6 +204,19 @@ TEST_CASE("An object's motion reads the same to every part in an epoch", "[scm]"
 	REQUIRE(171 < MovingUntil(motion, 109));
 }
 
+TEST_CASE("OwnerMotionKey keeps a reused address or form ID apart", "[scm]")
+{
+	ankerl::unordered_dense::map<OwnerMotionKey, ObjectMotion> motions;
+	int first = 0, second = 0;
+	NoteOwnerMove(motions, &first, 0xFF000801u, 100, 64);
+
+	REQUIRE(OwnerMotionUntil(motions, &first, 0xFF000801u, 101) == 164);
+	REQUIRE(OwnerMotionUntil(motions, &first, 0xFF000802u, 101) == kNotMoving);
+	REQUIRE(OwnerMotionUntil(motions, &second, 0xFF000801u, 101) == kNotMoving);
+	REQUIRE(OwnerMotionUntil(motions, nullptr, 0u, 101) == kNotMoving);
+	REQUIRE(motions.size() == 1);
+}
+
 TEST_CASE("WithinFlickerReach covers every flicker and pulse offset", "[scm]")
 {
 	constexpr float amplitude = 6.0f;
@@ -199,6 +236,103 @@ TEST_CASE("WithinFlickerReach covers every flicker and pulse offset", "[scm]")
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 0.0f, 0.0f));
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 8.0f, amplitude));
 	REQUIRE_FALSE(WithinFlickerReach(40.0f, 0.0f, 0.0f, amplitude));
+}
+
+namespace
+{
+	struct TestPoint
+	{
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+		float GetSquaredDistance(const TestPoint& o) const { return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z); }
+		float GetDistance(const TestPoint& o) const { return std::sqrt(GetSquaredDistance(o)); }
+	};
+}
+
+TEST_CASE("SplitBakeWithin judges a rest bake by its rest spot alone", "[scm]")
+{
+	constexpr float toleranceSq = 16.0f;
+	const TestPoint rest{ 100.0f, 0.0f, 50.0f };
+	const TestPoint bakedAt{ 106.0f, 0.0f, 50.0f };  // drawn at one flicker extreme
+	const TestPoint swung{ 94.0f, 0.0f, 50.0f };     // the other extreme, 12 units from the bake
+	REQUIRE(SplitBakeWithin(true, swung, rest, bakedAt, rest, toleranceSq));
+	REQUIRE_FALSE(SplitBakeWithin(false, swung, rest, bakedAt, rest, toleranceSq));
+	// The fixture itself moved: the rest spot left the bake's.
+	const TestPoint moved{ 105.0f, 0.0f, 50.0f };
+	REQUIRE_FALSE(SplitBakeWithin(true, bakedAt, moved, bakedAt, rest, toleranceSq));
+	REQUIRE(SplitBakeWithin(false, bakedAt, moved, bakedAt, rest, toleranceSq));
+}
+
+TEST_CASE("WarpEdgeShiftPx scales a flame's drift by its nearest occluder's leverage", "[scm]")
+{
+	// A holder 16 units from a radius-400 flame throws its edge 24 times the drift onto the far wall.
+	REQUIRE(WarpEdgeShiftPx(1.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(240.0f));
+	// A light smaller than twice the occluder distance never shrinks the drift.
+	REQUIRE(WarpEdgeShiftPx(1.0f, 20.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(10.0f));
+	REQUIRE(WarpEdgeShiftPx(0.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == 0.0f);
+}
+
+TEST_CASE("SteadyBakeReach is the smallest reach a flickering light's bake serves", "[scm]")
+{
+	constexpr float unlimited = std::numeric_limits<float>::max();
+	REQUIRE(SteadyBakeReach(1000.0f, 0.0f, 0.0f, 0.1f) == unlimited);
+	// A swing alone takes one swing off the bake's radius, a flicker the share its bake may differ by.
+	REQUIRE(SteadyBakeReach(1000.0f, 0.0f, 8.0f, 0.1f) == Catch::Approx(991.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.05f, 0.0f, 0.1f) == Catch::Approx(900.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.05f, 8.0f, 0.1f) == Catch::Approx(891.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.5f, 0.0f, 0.1f) == Catch::Approx(750.0f));
+}
+
+namespace
+{
+	using TestSphere = ShadowCasterManager::Sphere<TestPoint>;
+	using TestRim = std::vector<ShadowCasterManager::RimCaster<TestPoint>>;
+
+	/// A caster of radius 10 whose nearest side is a_edge along x from the light's rest spot at the origin.
+	ShadowCasterManager::RimCaster<TestPoint> RimAt(float a_edge, uint64_t a_hash)
+	{
+		return { { { a_edge + 10.0f, 0.0f, 0.0f }, 10.0f }, a_hash };
+	}
+}
+
+TEST_CASE("SharedRimHash tells a removed rim caster from one the dimmer flame does not reach", "[scm]")
+{
+	const TestRim baked{ RimAt(1010.0f, 3), RimAt(1040.0f, 5) };
+	const TestRim dim{ RimAt(1010.0f, 3) };
+	const TestSphere bake{ {}, 1050.0f };
+	REQUIRE(SharedRimHash(dim, bake, { {}, 1020.0f }) == SharedRimHash(baked, bake, { {}, 1020.0f }));
+	REQUIRE(SharedRimHash(baked, bake, bake) == 8u);
+	// Gone at the same radius: the rims differ.
+	REQUIRE(SharedRimHash(dim, bake, bake) != SharedRimHash(baked, bake, bake));
+	// A brighter flame meets casters the bake could not; they are no change.
+	const TestRim bright{ RimAt(1010.0f, 3), RimAt(1040.0f, 5), RimAt(1090.0f, 7) };
+	REQUIRE(SharedRimHash(bright, bake, { {}, 1100.0f }) == SharedRimHash(baked, bake, { {}, 1100.0f }));
+}
+
+TEST_CASE("SharedRimHash sees a caster removed past the reach a swinging flame always holds", "[scm]")
+{
+	// Baked with the flame swung 9 units toward a caster at 996 that the rest spot's reach of 1000 barely meets.
+	const TestRim baked{ RimAt(996.0f, 3), RimAt(1005.0f, 5) };
+	const TestSphere bake{ { 9.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestSphere toward{ { 8.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestSphere away{ { -9.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestRim gone{ RimAt(1005.0f, 5) };
+	REQUIRE(SharedRimHash(gone, bake, toward) != SharedRimHash(baked, bake, toward));
+	// Swung away neither is met, so nothing reads as gone.
+	REQUIRE(SharedRimHash({}, bake, away) == SharedRimHash(baked, bake, away));
+	REQUIRE(RimPastReach(baked, away));
+	REQUIRE_FALSE(RimPastReach(baked, toward));
+	// Baked swung away, a caster met only once the flame swings back is no change.
+	REQUIRE(SharedRimHash(baked, away, toward) == SharedRimHash({}, away, toward));
+}
+
+TEST_CASE("RimPastReach names a baked rim caster the current flame cannot test", "[scm]")
+{
+	const TestRim baked{ RimAt(1010.0f, 3), RimAt(1040.0f, 5) };
+	// Dimmed to 1020: the caster at 1040 is out of reach, so a removal there cannot be seen now.
+	REQUIRE(RimPastReach(baked, TestSphere{ {}, 1020.0f }));
+	// Back at the bake radius every baked rim caster is tested.
+	REQUIRE_FALSE(RimPastReach(baked, TestSphere{ {}, 1050.0f }));
+	REQUIRE_FALSE(RimPastReach(TestRim{}, TestSphere{ {}, 900.0f }));
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")
@@ -234,6 +368,26 @@ TEST_CASE("FlickerRadiusTolerance covers a bake and a live radius anywhere in th
 	}
 	REQUIRE(FlickerRadiusTolerance(0.0f, 0.1f) == 0.1f);
 	REQUIRE(FlickerRadiusTolerance(FlickerRadiusBand(0.9f), 0.1f) == kMaxFlickerRadiusTolerance);
+}
+
+TEST_CASE("AnyPointMovedPast notes a bone that left its reference spot", "[scm]")
+{
+	struct BonePoint
+	{
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+		float GetSquaredDistance(const BonePoint& o) const { return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z); }
+	};
+	constexpr float units = 2.0f;
+	const std::vector<BonePoint> reference{ { 0.0f, 0.0f, 100.0f }, { 20.0f, 0.0f, 60.0f } };
+	// Breathing-sized drift on every bone: the pose holds.
+	REQUIRE_FALSE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.5f, 0.0f, 101.0f }, { 20.0f, 1.0f, 60.0f } }, reference, units));
+	// Crouching drops the head: one bone past the limit is enough.
+	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.0f, 0.0f, 70.0f }, { 20.0f, 0.0f, 60.0f } }, reference, units));
+	// A bone list of another length cannot be compared.
+	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.0f, 0.0f, 100.0f } }, reference, units));
+	// At the quarter-unit cutoff a 0.375 move counts: its square (0.14) passes 0.0625 but not 0.25.
+	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.375f, 0.0f, 100.0f }, { 20.0f, 0.0f, 60.0f } }, reference, 0.25f));
+	REQUIRE_FALSE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.2f, 0.0f, 100.0f }, { 20.0f, 0.0f, 60.0f } }, reference, 0.25f));
 }
 
 TEST_CASE("FrameTimePercentile returns the 60fps fallback with no samples", "[scm]")
@@ -443,6 +597,16 @@ TEST_CASE("ShadowFadeAlpha caps the fade-in by the fade-out", "[scm]")
 	REQUIRE(ShadowFadeAlpha(10.2, 10.0, 10.1, fadeIn, fadeOut) == Approx(0.8f));
 }
 
+TEST_CASE("Only depth published to the sampled tile advances the player pose", "[scm]")
+{
+	using ShadowCasterManager::SampledCasterFrameAfterDraw;
+	REQUIRE(SampledCasterFrameAfterDraw(14, 15, true, true) == 14);
+	REQUIRE(SampledCasterFrameAfterDraw(14, -1, false, true) == 14);
+	REQUIRE(SampledCasterFrameAfterDraw(14, -1, false, false) == -1);
+	REQUIRE(SampledCasterFrameAfterDraw(14, 17, false, true) == 17);
+	REQUIRE(SampledCasterFrameAfterDraw(-1, 18, false, false) == 18);
+}
+
 TEST_CASE("ResumedFadeStart continues from the strength shown", "[scm]")
 {
 	constexpr float duration = 0.25f;
@@ -475,6 +639,16 @@ TEST_CASE("CountsTowardPoseLatch leaves out a rebake queued only by a class chan
 	REQUIRE(CountsTowardPoseLatch(true, true, 0, false));
 	REQUIRE(CountsTowardPoseLatch(true, false, 0, true));
 	REQUIRE(CountsTowardPoseLatch(false, true, 0, true));
+}
+
+TEST_CASE("HeadingTurnedPast measures a turn the short way round", "[scm]")
+{
+	constexpr float threshold = 0.035f;
+	REQUIRE_FALSE(HeadingTurnedPast(1.00f, 1.02f, threshold));
+	REQUIRE(HeadingTurnedPast(1.00f, 1.05f, threshold));
+	// Across the wrap: 6.27 and 0.01 stand about 0.023 apart, not 6.26.
+	REQUIRE_FALSE(HeadingTurnedPast(6.27f, 0.01f, threshold));
+	REQUIRE(HeadingTurnedPast(6.20f, 0.01f, threshold));
 }
 
 TEST_CASE("HoldsFlame takes only a small part round or under the flame", "[scm]")
@@ -530,10 +704,62 @@ TEST_CASE("SteadyScoreFade averages a flicker but follows a light going out at o
 	REQUIRE(SteadyScoreFade(0.05f, 0.7f) == 0.7f);
 }
 
-TEST_CASE("PlayerProtectionCap leaves half the slots to the lights in view", "[scm]")
+TEST_CASE("MoveLightProjection sees a point as the light did before both moved together", "[scm][split]")
 {
-	REQUIRE(PlayerProtectionCap(16) == 8);
-	REQUIRE(PlayerProtectionCap(127) == 63);
-	REQUIRE(PlayerProtectionCap(1) == 1);
-	REQUIRE(PlayerProtectionCap(0) == 1);
+	using ShadowCasterManager::MoveLightProjection;
+	const float baked[16]{ 0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 20.0f, -10.0f, -30.0f, 1.0f };
+	const auto project = [](const float (&a_proj)[16], float a_x, float a_y, float a_z, int a_column) {
+		return a_x * a_proj[a_column] + a_y * a_proj[4 + a_column] + a_z * a_proj[8 + a_column] + a_proj[12 + a_column];
+	};
+	float moved[16];
+
+	MoveLightProjection(baked, 0.0f, 0.0f, 0.0f, moved);
+	for (int i = 0; i < 16; ++i)
+		REQUIRE(moved[i] == baked[i]);
+
+	MoveLightProjection(baked, 3.0f, -4.0f, 5.0f, moved);
+	for (int column = 0; column < 4; ++column) {
+		REQUIRE(project(moved, 13.0f, 16.0f, 35.0f, column) == Approx(project(baked, 10.0f, 20.0f, 30.0f, column)));
+		REQUIRE(project(moved, 103.0f, 46.0f, -15.0f, column) == Approx(project(baked, 100.0f, 50.0f, -20.0f, column)));
+	}
+	REQUIRE(project(moved, 100.0f, 50.0f, -20.0f, 1) == Approx(project(baked, 100.0f, 50.0f, -20.0f, 1) - 3.0f));
+}
+
+TEST_CASE("A light added again goes into the shadow list by its type, not by the engine's pick", "[llf]")
+{
+	using ShadowCasterManager::ReaddedLightList;
+	int plain = 0, shadow = 0;
+	// A converted shadow light answers IsShadowLight with false, so the engine picks the plain list for it.
+	REQUIRE(ReaddedLightList(true, &plain, &shadow) == &shadow);
+	REQUIRE(ReaddedLightList(true, &shadow, &shadow) == &shadow);
+	// A plain light stays where the engine puts it.
+	REQUIRE(ReaddedLightList(false, &plain, &shadow) == &plain);
+}
+
+TEST_CASE("A caster refresh preserves redraw admission while its shadow content is invalid", "[llf][shadow-refresh]")
+{
+	using namespace ShadowCasterManager;
+	const auto refreshed = FrameAfterCasterRefresh(42);
+	REQUIRE(refreshed < 0);
+	REQUIRE_FALSE(DeferNewShadowLight(refreshed, false, false));
+	REQUIRE(FrameAfterCasterRefresh(refreshed) == refreshed);
+	const auto undrawn = FrameAfterCasterRefresh(-1);
+	REQUIRE(undrawn == -1);
+	REQUIRE(DeferNewShadowLight(undrawn, false, false));
+	REQUIRE_FALSE(DeferNewShadowLight(undrawn, true, false));
+	REQUIRE_FALSE(DeferNewShadowLight(undrawn, false, true));
+}
+
+TEST_CASE("DefersBakeForPose keeps a moving body's pose fresh without hiding a static change", "[scm][split]")
+{
+	using ShadowCasterManager::DefersBakeForPose;
+	// A fitting seed serves any body until a static change is confirmed.
+	REQUIRE(DefersBakeForPose(true, false, true, false));
+	REQUIRE_FALSE(DefersBakeForPose(true, true, true, true));
+	// With no seed only the player's pose holds the bake back.
+	REQUIRE(DefersBakeForPose(true, true, false, false));
+	REQUIRE(DefersBakeForPose(true, true, false, true));
+	REQUIRE_FALSE(DefersBakeForPose(true, false, false, false));
+	REQUIRE_FALSE(DefersBakeForPose(false, false, true, false));
+	REQUIRE_FALSE(DefersBakeForPose(false, false, false, false));
 }

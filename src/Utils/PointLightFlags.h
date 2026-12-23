@@ -10,6 +10,8 @@ namespace PointLightFlags
 		PortalStrict = (1u << 0),
 		Shadow = (1u << 1),
 		Simple = (1u << 2),
+		Lightning = (1u << 5),
+		NoWater = (1u << 6),
 
 		Initialised = (1u << 8),
 		Disabled = (1u << 9),
@@ -33,6 +35,14 @@ namespace PointLightFlags
 		auto& runtimeData = a_niLight->GetLightRuntimeData();
 		const std::uint32_t flags = std::bit_cast<std::uint32_t>(runtimeData.ambient.red);
 		return (flags & ToMask(Flags::Initialised)) != 0 ? flags : 0;
+	}
+
+	/** @brief Read the authored light ID stored in initialized runtime extension data. */
+	inline std::uint32_t GetRuntimeLightFormID(RE::NiLight* a_niLight) noexcept
+	{
+		if (!GetRuntimeLightFlags(a_niLight))
+			return 0;
+		return std::bit_cast<std::uint32_t>(a_niLight->GetLightRuntimeData().ambient.blue);
 	}
 
 	inline std::uint32_t GetPointLightTypeFlags(RE::BSLight* a_bsLight)

@@ -1,9 +1,14 @@
 #include "Common/Color.hlsli"
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
 #include "Common/VRStereoEffects.hlsli"
+
+#if defined(PSHADER) && defined(VOLUMETRIC_LIGHTING) && defined(PHYSICAL_SKY)
+#	include "PhysicalSky/Common.hlsli"
+#endif
 
 typedef VS_OUTPUT PS_INPUT;
 
@@ -40,7 +45,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float volumetricLightingPower = VLSourceTex.Sample(VLSourceSampler, screenPosition).x;
 	float3 volumetricLightingColor = VolumetricLightingColor.xyz;
 #		if defined(EFFECTS11)
-	if (SharedData::enbSettings.Enable) {
+	if (SharedData::enbSettings.Enable && !(SharedData::InInterior && SharedData::HasDirectionalShadows)) {
 		// Preset intensities are far above vanilla, so the accumulated power must be capped or the rays become a flat veil
 		volumetricLightingPower = saturate(volumetricLightingPower);
 		// The game blends the custom colour with the sunlight, which Effects 11 has graded as direct lighting; undo that grade on the sunlight share
@@ -49,6 +54,10 @@ PS_OUTPUT main(PS_INPUT input)
 		volumetricLightingColor = lerp(volumetricLightingColor, dot(volumetricLightingColor, 1.0 / 3.0), SharedData::enbSettings.VolumetricRaysDesaturation);
 		volumetricLightingColor *= SharedData::enbSettings.VolumetricRaysColorFilter;
 	}
+#		endif
+#		if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled)
+		volumetricLightingColor *= PhysSky::SampleDirLightTr(VLSourceSampler);
 #		endif
 	volumetricLightingColor = Color::AdjustUtilityColor(volumetricLightingColor, float2(SharedData::csUtilitySettings.vlSaturation, 0.0));
 	color += volumetricLightingColor * Color::VolumetricLighting(volumetricLightingPower);
@@ -61,7 +70,7 @@ PS_OUTPUT main(PS_INPUT input)
 	color += lensFlareColor;
 #	endif
 
-	psout.Color = color;
+	psout.Color = PreExposure::Encode(color);
 
 	return psout;
 }

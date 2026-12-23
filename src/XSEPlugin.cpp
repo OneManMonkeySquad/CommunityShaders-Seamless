@@ -4,6 +4,8 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
+#include "Features/LinearLighting.h"
+#include "Features/PhysicalSky.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
@@ -13,10 +15,13 @@
 #include "Hooks.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
+#include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
+#include "OSAPI/OSPluginApi.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/EditorIDCache.h"
 #include "Utils/FileSystem.h"
 #include "Utils/VersionGate.h"
 #include "VRAPI/CSpluginapi.h"
@@ -132,18 +137,73 @@ extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const
 	return true;
 }
 
-// The sunlight colour on the street shown in an interior (3 floats), from the weather's as vanilla
-// blends it at this hour, as Sky Sync changes it outdoors; a_altitude: the street's height above its
-// water level. False: Sky Sync doesn't run for the street, and a_sunlight is left as it was.
-extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlight(float a_altitude, float* io_sunlight)
+// The street merged into the interior the player is in (with SeamlessPortal_SetInteriorSun): its
+// worldspace, and how it is placed in the interior: a_placement is the rotation from the street's
+// coordinates into the interior's (3x3, rows), then z scale and z offset (interior z = street z *
+// scale + offset). Physical Sky draws the sky and the distance seen through the doorway as outdoors.
+// nullptr: none.
+extern "C" DLLEXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_worldspace, const float* a_placement)
+{
+	auto& street = globals::features::physicalSky.seamlessStreet;
+	street.worldspace = a_worldspace;
+	if (a_worldspace) {
+		for (int row = 0; row < 3; ++row) {
+			for (int column = 0; column < 3; ++column)
+				street.toInterior.entry[row][column] = a_placement[row * 3 + column];
+		}
+		street.zScale = a_placement[9];
+		street.zOffset = a_placement[10];
+	}
+}
+
+static float FrameSunlightScale()
+{
+	return globals::game::imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale;
+}
+
+// The colour a light of the game's must have to light as a_light does (3 floats). The engine's
+// lights carry the game's colours, which the shaders decode, but with Physical Sky the world's sun
+// has a linear one they take as it is (LinearLighting::SetSunlightColor). Copied onto the portal
+// scene's sun, that one would be decoded.
+extern "C" DLLEXPORT void SeamlessPortal_GameLightColor(const RE::NiLight* a_light, float* o_rgb)
+{
+	RE::NiColor color = a_light->GetLightRuntimeData().diffuse;
+	const auto& linearLighting = globals::features::linearLighting;
+	if (linearLighting.IsSunlightOverridden(a_light)) {
+		const float scale = FrameSunlightScale();
+		color = linearLighting.LinearSunlightToGame(color * scale, scale);
+	}
+	o_rgb[0] = color.red;
+	o_rgb[1] = color.green;
+	o_rgb[2] = color.blue;
+}
+
+// The sunlight colour on the street shown in an interior (3 floats, the game's), from the weather's as
+// vanilla blends it at this hour, as Sky Sync makes it outdoors; a_altitude: the street's height above
+// its water level. False: Sky Sync doesn't run for the street, and io_sunlight is left as it was.
+// a_sunlightScale: what the caller multiplies the colour by, the street's image space's (the frame's
+// is the interior's).
+extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlightScaled(float a_altitude, float a_sunlightScale, float* io_sunlight)
 {
 	RE::NiColor sunlight{ io_sunlight[0], io_sunlight[1], io_sunlight[2] };
-	if (!globals::features::skySync.SeamlessStreetSunlight(a_altitude, sunlight))
+	bool working = false;
+	if (!globals::features::skySync.SeamlessStreetSunlight(a_altitude, sunlight, working))
 		return false;
+	if (working) {
+		const auto& linearLighting = globals::features::linearLighting;
+		const auto linear = linearLighting.ToLinearSrgb({ sunlight.red, sunlight.green, sunlight.blue });
+		sunlight = linearLighting.LinearSunlightToGame({ linear.x, linear.y, linear.z }, a_sunlightScale);
+	}
 	io_sunlight[0] = sunlight.red;
 	io_sunlight[1] = sunlight.green;
 	io_sunlight[2] = sunlight.blue;
 	return true;
+}
+
+// For a SeamlessSkyrim from before SeamlessPortal_StreetSunlightScaled.
+extern "C" DLLEXPORT bool SeamlessPortal_StreetSunlight(float a_altitude, float* io_sunlight)
+{
+	return SeamlessPortal_StreetSunlightScaled(a_altitude, FrameSunlightScale(), io_sunlight);
 }
 
 // Render::kShaderDataVersion of the SeamlessSkyrim release this patch belongs to, as SEAMLESS_VERSION
@@ -188,7 +248,7 @@ extern "C" DLLEXPORT void SeamlessPortal_SetInteriorSun(bool a_on)
 // in the next frames at once, as they would behind a loading screen.
 extern "C" DLLEXPORT void SeamlessPortal_SettleSkylighting()
 {
-	globals::features::skylighting.seamlessSettleFrames = 16;
+	globals::features::skylighting.seamlessSettleFrames = 32;
 }
 
 // SeamlessSkyrim teleported the camera through a doorway this frame: frame generation starts
@@ -231,6 +291,13 @@ SKSE_PLUGIN_QUERY(const SKSE::QueryInterface*, SKSE::PluginInfo* pluginInfo)
 	return true;
 }
 
+// SKSE keeps one listener per plugin handle, so CSAP and OSAP share this callback.
+void PluginApiMessageHandler(SKSE::MessagingInterface::Message* message)
+{
+	CSPluginAPI::ModMessageHandler(message);
+	OSPluginAPI::ModMessageHandler(message);
+}
+
 void MessageHandler(SKSE::MessagingInterface::Message* message)
 {
 	switch (message->type) {
@@ -238,7 +305,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		{
 			// Null sender: consumer plugins dispatch the interface request to us by name.
 			auto messaging = SKSE::GetMessagingInterface();
-			if (!messaging || !messaging->RegisterListener(nullptr, CSPluginAPI::ModMessageHandler))
+			if (!messaging || !messaging->RegisterListener(nullptr, PluginApiMessageHandler))
 				logger::error("Failed to register Community Shaders API message listener");
 			else
 				logger::info("Registered Community Shaders API message listener during PostLoad");
@@ -248,6 +315,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 	case SKSE::MessagingInterface::kPreLoadGame:
 	case SKSE::MessagingInterface::kNewGame:
 		{
+			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
 			break;
@@ -257,6 +325,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				Deferred::Hooks::Install();
 				Hooks::Install();
+				Util::EditorIDCache::Install();
 				EngineFix::InstallOnPostPostLoadFixes();
 				FrameAnnotations::OnPostPostLoad();
 
@@ -265,6 +334,10 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 					logger::info("FlatMapMarkersSSE detected, treating the world map as flat art");
 
 				auto shaderCache = globals::shaderCache;
+
+				globals::menu->RegisterPluginActions();
+				for (auto* feature : Feature::GetFeatureList())
+					feature->RegisterUxActions();
 
 				// Run feature PostPostLoad() first so features can disable themselves if needed
 				Feature::ForEachLoadedFeature("PostPostLoad", [](Feature* feature) { feature->PostPostLoad(); });
@@ -287,6 +360,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			if (errors.empty()) {
 				globals::OnDataLoaded();
+				State::RegisterSceneTransitions();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 
@@ -318,6 +392,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		}
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
+			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameLoaded", [](Feature* feature) { feature->GameLoaded(); });
 			break;
@@ -328,7 +403,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 bool Load()
 {
 	if (REL::Module::IsVR()) {  // Pre-ReInit check; globals::game::isVR not populated yet
-		REL::IDDB::get().IsVRAddressLibraryAtLeastVersion("0.282.0", true);
+		REL::IDDB::get().IsVRAddressLibraryAtLeastVersion("0.311.0", true);
 	}
 
 	auto privateProfileRedirectorVersion = Util::GetDllVersion(L"Data/SKSE/Plugins/PrivateProfileRedirector.dll");
@@ -370,7 +445,7 @@ bool Load()
 	auto log = spdlog::default_logger();
 	log->set_level(state->GetLogLevel());
 
-	for (const auto& plugin : Compatibility::incompatiblePlugins) {
+	for (const auto& plugin : Compatibility::GetIncompatiblePlugins()) {
 		if (std::filesystem::exists(plugin.dll)) {
 			auto dllName = stl::utf16_to_utf8(plugin.dll).value_or("<unicode conversion error>"s);
 			auto errorMessage = plugin.reason.empty() ?
@@ -381,13 +456,16 @@ bool Load()
 		}
 	}
 
-	for (const auto& plugin : Compatibility::outdatedPlugins) {
+	for (const auto& plugin : Compatibility::GetOutdatedPlugins()) {
+		if (!std::filesystem::exists(plugin.dll))
+			continue;
 		const auto version = Util::GetDllVersion(plugin.dll);
-		if (Util::IsBelowMinimum(version, plugin.minimumVersion)) {
+		if (Util::IsBelowMinimum(version, plugin.minimumVersion, plugin.blockUnreadableVersion)) {
 			auto dllName = stl::utf16_to_utf8(plugin.dll).value_or("<unicode conversion error>"s);
+			const auto versionString = version ? version->string(".") : "<unknown>"s;
 			auto errorMessage = plugin.reason.empty() ?
-			                        std::format("Incompatible version {} of {} detected ({} or newer required). Update or remove it to use {}.", version->string("."), dllName, plugin.minimumVersion.string("."), Plugin::DISPLAY_NAME) :
-			                        std::format("Incompatible version {} of {} detected ({} or newer required; {}). Update or remove it to use {}.", version->string("."), dllName, plugin.minimumVersion.string("."), plugin.reason, Plugin::DISPLAY_NAME);
+			                        std::format("Incompatible version {} of {} detected ({} or newer required). Update or remove it to use {}.", versionString, dllName, plugin.minimumVersion.string("."), Plugin::DISPLAY_NAME) :
+			                        std::format("Incompatible version {} of {} detected ({} or newer required; {}). Update or remove it to use {}.", versionString, dllName, plugin.minimumVersion.string("."), plugin.reason, Plugin::DISPLAY_NAME);
 			logger::error("{}", errorMessage);
 			errors.push_back(errorMessage);
 		}

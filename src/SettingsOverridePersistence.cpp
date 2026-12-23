@@ -2,6 +2,7 @@
 
 #include "Feature.h"
 #include "I18n/I18n.h"
+#include "Presets/BaselineCompatibility.h"
 #include "Presets/LegacyPreset.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "State.h"
@@ -24,7 +25,8 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 {
 	if (translatedPacks)
 		return *translatedPacks;
-	std::map<std::string, LegacyPack> packs;
+	std::vector<LegacyPack> packs;
+	std::unordered_map<std::string, size_t> packIndices;
 	const auto names = GetFeatureNames();
 	for (bool global : { true, false }) {
 		for (const auto& info : overrides) {
@@ -36,7 +38,11 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 				const auto* defaults = globals::state && feature ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
 				if (!defaults || defaults->empty())
 					continue;
-				auto normalized = LegacyPreset::NormalizePayload(document, *defaults);
+				auto schema = Util::Settings::BuildSettingsSchema(*defaults, document, feature->GetSettingMapEntrySchemas());
+				if (name == BaselineCompatibility::kSourceFeature)
+					for (const auto& alias : BaselineCompatibility::kLightingAliases)
+						schema[alias.sourceKey] = 1.0;
+				auto normalized = LegacyPreset::NormalizePayload(document, schema);
 				for (const auto& key : normalized.retiredKeys)
 					logger::warn("[Presets] Legacy file '{}' has retired setting '{}'; importing its recognized settings without changing the source file", info.filePath, key);
 				document = std::move(normalized.values);
@@ -48,7 +54,10 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 			const auto id = LegacyPreset::BuildPackId(Util::FileHelpers::SanitizeFileName(info.modName), global);
 			if (!PresetState::IsPackId(id))
 				continue;
-			auto& pack = packs[id];
+			const auto [index, inserted] = packIndices.try_emplace(id, packs.size());
+			if (inserted)
+				packs.emplace_back();
+			auto& pack = packs[index->second];
 			pack.id = id;
 			pack.name = global ? std::vformat(T("menu.presets.legacy_global_name", "{} (Global)"), std::make_format_args(info.modName)) : info.modName;
 			pack.version = info.version;
@@ -65,14 +74,11 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 			}
 		}
 	}
-	std::vector<LegacyPack> result;
-	for (auto& [_, pack] : packs)
-		result.push_back(std::move(pack));
-	translatedPacks = std::move(result);
+	translatedPacks = std::move(packs);
 	return *translatedPacks;
 }
 
 json SettingsOverrideManager::GetPendingEdits(const json& settings) const
 {
-	return Util::Settings::BuildUserOverride(settings, appliedSettings);
+	return Util::Settings::BuildSettingsDelta(settings, appliedSettings);
 }

@@ -8,6 +8,7 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/MotionBlur.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
@@ -151,12 +152,15 @@ struct PS_OUTPUT
 	float4 Normal: SV_Target2;
 	float4 Albedo: SV_Target3;
 	float4 Masks: SV_Target6;
+	float4 Masks2: SV_Target7;
 #	endif  // DEFERRED
 #endif      // !RENDER_DEPTH
 };
 
 #ifdef PSHADER
 SamplerState SampDiffuse : register(s0);
+
+SamplerState SampShadowMaskSampler : register(s14);
 
 Texture2D<float4> TexDiffuse : register(t0);
 
@@ -223,6 +227,10 @@ const static float DepthOffsets[16] = {
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
 #	endif
 
+#	if defined(PHYSICAL_SKY)
+#		include "PhysicalSky/Common.hlsli"
+#	endif
+
 #	define LinearSampler SampDiffuse
 
 #	include "Common/ShadowSampling.hlsli"
@@ -243,6 +251,16 @@ void ApplyReflectionExponentialHeightFog(inout float3 color, float3 positionWS, 
 bool SeamlessStreetTrees()
 {
 	return SharedData::SeamlessParams().w > 0 && SharedData::SeamlessRemoteDirColor(0).w > 0;
+}
+
+float3 SeamlessStreetSunColor()
+{
+	// The game's colour, as the engine's before Linear Lighting converts it.
+	float3 color = Color::DirectionalLight(SharedData::SeamlessRemoteDirColor(0).xyz);
+#	if defined(PHYSICAL_SKY)
+	color *= PhysSky::SampleSeamlessStreetTr(SampShadowMaskSampler);
+#	endif
+	return color;
 }
 
 PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
@@ -301,12 +319,12 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 		if (SharedData::SeamlessStreetIBL())
 			directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal);
 	} else if (SharedData::iblSettings.EnableIBL) {
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 	}
 #		endif
 	// The street's colour is the game's, as the engine's before Linear Lighting converts it.
 	float llDirLightMult = (SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear) ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
-	float3 dirLightColor = seamlessStreet ? Color::DirectionalLight(SharedData::SeamlessRemoteDirColor(0).xyz) :
+	float3 dirLightColor = seamlessStreet ? SeamlessStreetSunColor() :
 	                                        Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
 
 #		if defined(DEFERRED)
@@ -329,13 +347,33 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 	}
 #			endif
 
+#			if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		diffuseColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+		diffuseColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampShadowMaskSampler, true);
+	}
+#			endif
+
 #			if defined(SNOW_COVER)
 	SnowCover::ApplyDistantTreeSnow(baseColor.xyz, normal, input.WorldPosition.xyz, input.TexCoord.xy, eyeIndex, TexDiffuse);
 #			endif
+
 	diffuseColor += directionalAmbientColor;
 
 	psout.Diffuse.xyz = diffuseColor * baseColor.xyz;
 	psout.Diffuse.w = 1;
+
+#			if !defined(DEFERRED) && defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		float3 physSkyViewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WorldPosition.xyz, 1)).xyz;
+		float2 physSkyScreenUV = FrameBuffer::ViewToUV(physSkyViewPosition, true, eyeIndex);
+		const float3 physSkyViewDir = normalize(input.WorldPosition.xyz);
+		if (inReflection)
+			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspectiveReflection(psout.Diffuse.xyz, physSkyViewDir, length(input.WorldPosition.xyz), SampColorSampler);
+		else
+			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspective(psout.Diffuse.xyz, physSkyViewDir, input.Position.xy, Stereo::ConvertToStereoUV(physSkyScreenUV, eyeIndex), length(input.WorldPosition.xyz), SampColorSampler);
+	}
+#			endif
 
 #			if defined(EXP_HEIGHT_FOG)
 	if (inReflection && SharedData::exponentialHeightFogSettings.enabled) {
@@ -350,6 +388,7 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 
 	psout.Albedo = float4(baseColor.xyz, 1);
 	psout.Masks = float4(0, 0, 1, 0);
+	psout.Masks2 = float4(0, 0, 0, 1);
 #		else
 #			if defined(TREE_WIND)
 	float dirShadow = ShadowSampling::GetWorldShadow(input.RestWorldPosition, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, true, sampleDistantShadow);
@@ -365,9 +404,17 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 	}
 #			endif
 
+#			if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		diffuseColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+		diffuseColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampShadowMaskSampler, true);
+	}
+#			endif
+
 #			if defined(SNOW_COVER)
 	SnowCover::ApplyDistantTreeSnow(baseColor.xyz, normal, input.WorldPosition.xyz, input.TexCoord.xy, eyeIndex, TexDiffuse);
 #			endif
+
 	diffuseColor += directionalAmbientColor;
 
 	float3 color = diffuseColor * baseColor.xyz;
@@ -383,6 +430,7 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 #	if !defined(RENDER_DEPTH)
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Diffuse.xyz = Color::SceneLinearToGamma(psout.Diffuse.xyz);
+	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
 #	endif
 
 	return psout;

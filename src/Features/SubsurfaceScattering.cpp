@@ -155,7 +155,7 @@ void SubsurfaceScattering::CalculateKernel(DiffusionProfile& a_profile, Kernel& 
 {
 	uint nSamples = SSSS_N_SAMPLES;
 
-	const float RANGE = nSamples > 20 ? 3.0f : 2.0f;
+	const float RANGE = kKernelRange;
 	const float EXPONENT = 2.0f;
 
 	// Calculate the offsets:
@@ -210,9 +210,62 @@ void SubsurfaceScattering::CalculateKernel(DiffusionProfile& a_profile, Kernel& 
 	}
 }
 
+void SubsurfaceScattering::SkinBounds::Add(RE::BSGeometry* a_geometry)
+{
+	if (fullScreen)
+		return;
+
+	const auto& bound = a_geometry->worldBound;
+	if (a_geometry->GetFlags().any(RE::NiAVObject::Flag::kFixedBound) || !(bound.radius > 0.0f) || !std::isfinite(bound.radius + bound.center.x + bound.center.y + bound.center.z)) {
+		fullScreen = true;
+		return;
+	}
+
+	spheres.push_back(bound);
+}
+
+float SubsurfaceScattering::GetDispatchPadding(float2 a_eyeSize) const
+{
+	if (settings.SSMode != 0)
+		return 0.0f;
+
+	// SSSS_FOVY is horizontal and the blur steps in packed-target UV
+	const float blur = std::max(settings.BaseProfile.BlurRadius, settings.HumanProfile.BlurRadius);
+	return Util::BlurReachPadding(kKernelRange, blur, Util::EyeCount(), a_eyeSize.x, a_eyeSize.y);
+}
+
+std::array<Util::ScreenRect, 2> SubsurfaceScattering::GetDispatchRects() const
+{
+	const auto size = Util::ConvertToDynamic(globals::state->screenSize, true);
+	if (skinBounds.fullScreen)
+		return { Util::ScreenRect{ 0, 0, (uint)std::ceil(size.x), (uint)std::ceil(size.y) }, Util::ScreenRect{} };
+
+	const uint eyeCount = Util::EyeCount();
+	const float2 eyeSize{ Util::EyeWidth(size.x), size.y };
+	const float pad = GetDispatchPadding(eyeSize);
+	std::array<Util::ScreenRect, 2> rects{};
+	for (uint eye = 0; eye < eyeCount; ++eye) {
+		for (const auto& sphere : skinBounds.spheres) {
+			const float radius = sphere.radius + pad;
+			auto rect = Util::ProjectBoxToScreenRect({ sphere.center.x, sphere.center.y, sphere.center.z }, { radius, radius, radius }, eyeSize, eye);
+			if (rect.Empty())
+				continue;
+			rect = Util::PlaceRectInEye(rect, eyeSize.x, size.x, eye, eyeCount);
+			if (rect.Empty())
+				continue;
+			rects[eye].Include(rect);
+		}
+	}
+	return rects;
+}
+
 void SubsurfaceScattering::DrawSSS()
 {
-	if (!validMaterials)
+	if (skinBounds.Empty())
+		return;
+
+	const auto rects = GetDispatchRects();
+	if (rects[0].Empty() && rects[1].Empty())
 		return;
 
 	if (!GetComputeShaderPrepass())
@@ -228,10 +281,6 @@ void SubsurfaceScattering::DrawSSS()
 	ZoneScoped;
 	CS_GPU_PASS("SubsurfaceScattering::DrawSSS");
 
-	validMaterials = false;
-
-	auto dispatchCount = Util::GetScreenDispatchCount();
-
 	{
 		auto cameraData = Util::GetCameraData(0);
 
@@ -246,12 +295,23 @@ void SubsurfaceScattering::DrawSSS()
 
 		blurCBData.MeanFreePathBase = settings.MeanFreePathBase;
 		blurCBData.MeanFreePathHuman = settings.MeanFreePathHuman;
-
-		blurCB->Update(blurCBData);
 	}
 
 	auto renderer = globals::game::renderer;
 	auto context = globals::d3d::context;
+
+	const auto dispatchRects = [&]() {
+		for (const auto& rect : rects) {
+			if (rect.Empty())
+				continue;
+			blurCBData.DispatchOrigin[0] = rect.left;
+			blurCBData.DispatchOrigin[1] = rect.top;
+			blurCBData.DispatchExtent[0] = rect.Width();
+			blurCBData.DispatchExtent[1] = rect.Height();
+			blurCB->Update(blurCBData);
+			context->Dispatch((rect.Width() + 7) / 8, (rect.Height() + 7) / 8, 1);
+		}
+	};
 
 	{
 		ID3D11Buffer* buffer[1] = { blurCB->CB() };
@@ -283,7 +343,7 @@ void SubsurfaceScattering::DrawSSS()
 			auto shader = GetComputeShaderPrepass();
 			context->CSSetShader(shader, nullptr, 0);
 
-			context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
+			dispatchRects();
 
 			uav = nullptr;
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
@@ -304,7 +364,7 @@ void SubsurfaceScattering::DrawSSS()
 				auto shader = GetComputeShaderHorizontalBlur();
 				context->CSSetShader(shader, nullptr, 0);
 
-				context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
+				dispatchRects();
 
 				uav = nullptr;
 				context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
@@ -323,7 +383,7 @@ void SubsurfaceScattering::DrawSSS()
 				auto shader = GetComputeShaderVerticalBlur();
 				context->CSSetShader(shader, nullptr, 0);
 
-				context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
+				dispatchRects();
 			}
 		} else if (settings.SSMode == 1) {
 			// Burley pass: diffuseNoAlbedoTex -> main (SSS pixels only)
@@ -336,7 +396,7 @@ void SubsurfaceScattering::DrawSSS()
 				auto shader = GetComputeShaderBurley();
 				context->CSSetShader(shader, nullptr, 0);
 
-				context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
+				dispatchRects();
 			}
 		}
 	}
@@ -391,6 +451,8 @@ void SubsurfaceScattering::SetupResources()
 
 void SubsurfaceScattering::Reset()
 {
+	skinBounds.Clear();
+
 	auto shaderManager = globals::game::smState;
 	auto shaderCache = globals::shaderCache;
 	shaderManager->characterLightEnabled = shaderCache->IsEnabled() ? settings.EnableCharacterLighting : true;
@@ -477,6 +539,11 @@ void SubsurfaceScattering::BSLightingShader_SetupSkin(RE::BSRenderPass* a_pass)
 	auto state = globals::state;
 
 	if (deferred->deferredPass) {
+		// Same predicate as the shader's mask write
+		const auto technique = SIE::ShaderCache::GetLightingPassTechnique(a_pass->passEnum);
+		if (technique == SIE::ShaderCache::LightingShaderTechniques::Facegen || technique == SIE::ShaderCache::LightingShaderTechniques::FacegenRGBTint)
+			skinBounds.Add(a_pass->geometry);
+
 		if (a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kFace, RE::BSShaderProperty::EShaderPropertyFlag::kFaceGenRGBTint)) {
 			bool isBeastRace = true;
 
@@ -486,8 +553,6 @@ void SubsurfaceScattering::BSLightingShader_SetupSkin(RE::BSRenderPass* a_pass)
 					if (auto actor = userData->As<RE::Actor>())
 						if (auto race = actor->GetRace())
 							isBeastRace = race->HasKeyword(isBeastRaceKeyword);
-
-			validMaterials = true;
 
 			if (isBeastRace)
 				state->permutationData.ExtraShaderDescriptor |= (uint)State::ExtraShaderDescriptors::IsBeastRace;

@@ -24,6 +24,8 @@
 #include "Utils/BootSnapshot.h"
 #include "Utils/ControlValue.h"
 #include "Utils/Input.h"
+#include "Utils/MenuItem.h"
+#include "Utils/PresetHelpers.h"
 #include "Utils/SettingsControl.h"
 #include "Utils/ShaderCacheClearScope.h"
 #include "Utils/StringUtils.h"
@@ -233,10 +235,17 @@ namespace Util
 	void TextUnformattedDisabled(const char* a_text, const char* a_textEnd = nullptr);
 	/** @brief Native selectable behavior with a rounded hover/selection background and unchanged item geometry. */
 	bool RoundedSelectable(const char* label, bool selected, ImGuiSelectableFlags flags = 0, const ImVec2& size = ImVec2(0, 0));
-	/** @brief Preserves native menu item shortcuts, checkmarks and navigation with a themed rounded highlight. */
-	bool RoundedMenuItem(const char* label, const char* shortcut = nullptr, bool selected = false, bool enabled = true);
 	/** @brief Opens a native menu with a rounded highlight and padding for its themed popup corners. */
 	bool BeginRoundedMenu(const char* label, bool enabled = true);
+
+	/** @brief True when the worldspace's editor ID is in the list, case-insensitive like the engine. */
+	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace);
+
+	/**
+	 * @brief Draws an editable list of worldspace editor IDs with an Add Current button; true when it changed.
+	 * Edits a copy and writes it back under a_mutex, so readers holding a_mutex never see the list change mid-scan.
+	 */
+	bool WorldspaceListEditor(std::vector<std::string>& a_list, std::mutex& a_mutex);
 
 	/** @brief ImGui::SeparatorText in the given font role. */
 	void SeparatorTextWithFont(const char* a_text, Menu::FontRole a_role);
@@ -457,16 +466,19 @@ namespace Util
 		return g_activeDefaultsScopes > 0;
 	}
 
-	/** @brief While active, shows a default-constructed copy in place of the saved settings until the scope ends. */
+	/**
+	 * @brief While active, shows a default-constructed copy in place of the saved settings until the scope ends.
+	 * @param a_mutex Held during each swap, for settings that other threads read under it.
+	 */
 	template <class Settings>
 	class DefaultsWhileActive
 	{
 	public:
-		DefaultsWhileActive(Settings& a_settings, bool a_active) :
-			m_settings(a_settings), m_active(a_active)
+		DefaultsWhileActive(Settings& a_settings, bool a_active, std::mutex* a_mutex = nullptr) :
+			m_settings(a_settings), m_mutex(a_mutex), m_active(a_active)
 		{
 			if (m_active) {
-				std::swap(m_settings, m_saved);
+				Swap();
 				++g_activeDefaultsScopes;
 			}
 		}
@@ -474,7 +486,7 @@ namespace Util
 		{
 			if (m_active) {
 				--g_activeDefaultsScopes;
-				std::swap(m_settings, m_saved);
+				Swap();
 			}
 		}
 
@@ -482,8 +494,17 @@ namespace Util
 		DefaultsWhileActive& operator=(const DefaultsWhileActive&) = delete;
 
 	private:
+		void Swap()
+		{
+			std::unique_lock<std::mutex> lock;
+			if (m_mutex)
+				lock = std::unique_lock(*m_mutex);
+			std::swap(m_settings, m_saved);
+		}
+
 		Settings& m_settings;
 		Settings m_saved{};
+		std::mutex* m_mutex;
 		bool m_active;
 	};
 
@@ -804,6 +825,11 @@ namespace Util
 		const char* title = "";              /**< @brief Heading-sized title. */
 		const char* status = nullptr;        /**< @brief Short status line under the title, or null. */
 		ImVec4 statusColor{ 1, 1, 1, 1 };    /**< @brief Colour of the status line. */
+		const char* status2 = nullptr;       /**< @brief Second status segment after a divider, in its own colour, or null. */
+		ImVec4 status2Color{ 1, 1, 1, 1 };   /**< @brief Colour of the second status segment. */
+		const char* cornerIcon = nullptr;    /**< @brief Tabler glyph of a small button on the top right corner (e.g. a power toggle), or null. */
+		const char* cornerTooltip = nullptr; /**< @brief Hover text of the corner button, or null. */
+		bool cornerActive = false;           /**< @brief Tints the corner button with the accent while the option is on. */
 		const char* description = nullptr;   /**< @brief Wrapped secondary text, or null. */
 		const char* action = nullptr;        /**< @brief Label of a button along the card's bottom edge, or null for none. */
 		const char* actionTooltip = nullptr; /**< @brief Hover text of the action button, or null. */
@@ -815,7 +841,7 @@ namespace Util
 	{
 		None,
 		Card,  /**< @brief The card itself: select it. */
-		Action /**< @brief The action button. */
+		Action /**< @brief The action or corner button. */
 	};
 
 	/** @brief Height an OptionCard needs to show its content at a given width; take the max to line up a row of cards. */
@@ -1054,6 +1080,12 @@ namespace Util
 	bool PercentageSlider(const char* label, float* data, float lb = 0.f, float ub = 100.f, const char* format = "%.1f %%", ImGuiSliderFlags flags = 0);
 
 	/**
+	 * @brief Drop-in for ImGui::ColorEdit3 that keeps HDR HSV inputs bounded: H and S in [0, 1], V from 0 up.
+	 * ImGui leaves all three unbounded under ImGuiColorEditFlags_HDR, and its HSV conversion breaks outside [0, 1].
+	 */
+	bool ColorEdit3(const char* label, float col[3], ImGuiColorEditFlags flags = 0);
+
+	/**
 	 * Draws a 2-4 component float slider. Holding Shift edits all components from the first component.
 	 */
 	template <int Num = 3>
@@ -1078,11 +1110,14 @@ namespace Util
 	}
 
 	bool InvertedCheckbox(const char* label, bool* storedValue);
+
+	/** @brief Tint a custom control from its numeric setting without changing how it handles edits. */
+	bool DrawSettingPreview(const char* label, ImGuiDataType type, void* member, const std::function<bool(const char*)>& draw);
 	/** @brief Draws a checkbox whose clipped label expands on hover. */
 	bool CheckboxWithClippedText(const char* label, bool* value);
 	bool RadioButton(const char* label, unsigned int* storedValue, unsigned int buttonValue);
 	/** @brief Draws ImGui::Combo over @p displayIndex while reporting @p storageAddress as the edited setting, so scene-setting and benchmark menus find it. */
-	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount);
+	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount, std::span<const int> choices = {});
 	/**
 	 * @brief Draws a dropdown that edits an integral or enum setting in place, one item per value starting at 0.
 	 *
@@ -1132,11 +1167,48 @@ namespace Util
 			return false;
 		const int shownIndex = ComboValueIndex(*storedValue, values, fallbackIndex);
 		int displayIndex = shownIndex;
-		if (!ComboAtStorage(label, storedValue, &displayIndex, items, static_cast<int>(ItemCount)))
+		std::array<int, ItemCount> choices;
+		for (size_t i = 0; i < ItemCount; ++i)
+			choices[i] = static_cast<int>(values[i]);
+		if (!ComboAtStorage(label, storedValue, &displayIndex, items, static_cast<int>(ItemCount), choices))
 			return false;
 		if (!SettingsControl::IsReplicating())
 			CommitDisplayedValue(*storedValue, shownIndex, displayIndex, [&values](int index) { return values[index]; });
 		return true;
+	}
+
+	/** @brief Draws a preset dropdown showing @p a_customLabel when @p a_currentIndex is out of range, calling @p a_onSelect with the picked index. */
+	template <class NameFn, class ApplyFn>
+	bool DrawPresetCombo(const char* a_label, int a_currentIndex, int a_presetCount, NameFn&& a_getName, const char* a_customLabel, ApplyFn&& a_onSelect)
+	{
+		const char* preview = (a_currentIndex >= 0 && a_currentIndex < a_presetCount) ? a_getName(a_currentIndex) : a_customLabel;
+		bool changed = false;
+		if (ImGui::BeginCombo(a_label, preview)) {
+			for (int i = 0; i < a_presetCount; ++i) {
+				const bool selected = i == a_currentIndex;
+				if (RoundedSelectable(a_getName(i), selected)) {
+					a_onSelect(i);
+					changed = true;
+				}
+				if (selected)
+					ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+		return changed;
+	}
+
+	/** @brief Convenience overload of DrawPresetCombo taking a span of preset labels. */
+	template <class ApplyFn>
+	bool DrawPresetCombo(const char* a_label, int a_currentIndex, std::span<const char* const> a_labels, const char* a_customLabel, ApplyFn&& a_onSelect)
+	{
+		return DrawPresetCombo(
+			a_label,
+			a_currentIndex,
+			static_cast<int>(a_labels.size()),
+			[&](int index) { return a_labels[static_cast<size_t>(index)]; },
+			a_customLabel,
+			static_cast<ApplyFn&&>(a_onSelect));
 	}
 	const void* GetActiveControlStorageAddress();
 	/** @brief Main viewport size multiplied by scale. */
@@ -1620,7 +1692,7 @@ namespace Util
 	/** @brief Allocation-free label accessor for indexed searchable combos. */
 	using SearchableComboLabelGetter = const char* (*)(const void* userData, int index);
 
-	/** @brief Optional action and text color for a combo preview. */
+	/** @brief Optional action and text styling for a combo preview. */
 	struct ComboPreviewAction
 	{
 		const char* label = nullptr;
@@ -1628,6 +1700,7 @@ namespace Util
 		bool pressed = false;
 		ImVec2 anchor{};
 		ImU32 previewColor = 0;
+		ImFont* previewFont = nullptr;
 	};
 
 	/** @brief Begins a combo with an independent action inside its preview; call EndCombo when true. */

@@ -55,9 +55,6 @@ namespace ShadowCasterManager
 	extern bool s_externalConflict;
 	extern std::string s_conflictMessage;
 
-	// Per-frame slot count claimed by engine focus shadow renderer.
-	extern int s_focusShadowSlots;
-
 	// Width of vanilla shadow-caster bitmasks.
 	inline constexpr uint32_t kShadowMaskBits = 32u;
 
@@ -311,6 +308,9 @@ namespace ShadowCasterManager
 	/// (either person): held torches and Candlelight-style spell lights.
 	bool IsPlayerAttachedLight(const RE::NiLight* ni);
 
+	/// True when `node` is `root0` or `root1` or hangs under one of them; false past 64 parents or on a chain freed mid-walk.
+	bool HangsUnder(const RE::NiAVObject* node, const RE::NiAVObject* root0, const RE::NiAVObject* root1 = nullptr) noexcept;
+
 	/// The actor whose 3D holds this object, or null; safe while the scene tears down.
 	RE::Actor* CarrierOf(const RE::NiAVObject* ni) noexcept;
 
@@ -353,9 +353,6 @@ namespace ShadowCasterManager
 	// ---------------------------------------------------------------------
 	// Slot allocator module (ShadowSlotAllocator.cpp)
 	// ---------------------------------------------------------------------
-
-	inline constexpr int32_t kFocusShadowBaseSlotIndex = 4;
-	inline constexpr int32_t kFocusShadowMaxSlots = 4;
 
 	extern std::int32_t s_initialShadowMapResolution;
 
@@ -485,12 +482,27 @@ namespace ShadowCasterManager
 
 	// Per-accumulate split-cache visitation state, reset/consumed by EnableLight.
 	extern std::uint64_t s_visitStaticHash;
+	/// Sphere of the current light that its flicker never shrinks below; a static caster outside it joins s_visitRim instead of the hash.
+	extern RE::NiPoint3 s_visitSteadyCenter;
+	extern float s_visitSteadyRadius;
+	extern std::vector<RimCaster<RE::NiPoint3>> s_visitRim;
 	extern std::atomic<uint32_t> s_visitDynamicCount;
 	extern std::atomic<uint32_t> s_visitStaticCount;
 	/// Classifier epoch the current light's cached bake was taken at.
 	extern int s_visitBakeEpoch;
 	/// The current walk met a caster whose class changed after that bake, so the bake no longer matches the scene.
 	extern bool s_visitBakeStale;
+	/// References owning the moving casters the current walk met, so a later redraw can walk only them.
+	extern std::vector<RE::FormID> s_visitMoverRefs;
+	/// The references already in s_visitMoverRefs.
+	extern std::unordered_set<RE::FormID> s_visitMoverSeen;
+	/// The current walk met a moving caster that belongs to no reference: that light keeps its full walk.
+	extern bool s_visitMoverUnrooted;
+	/// The current walk can seed a later movers-only walk (a split light, flat), so it records its movers.
+	extern bool s_visitCollectMovers;
+	/// True when the engine registers no shadow-map pass for `geom` (an effect, particle or water shader, refraction, alpha
+	/// blending, or a distance fade below full), so the caster walk skips it.
+	bool CastsNoShadowPass(RE::BSGeometry& geom);
 
 	/// Per-caster movement-history record; classification memoized once per
 	/// frame by ClassifyCaster (ShadowCasterClassifier.cpp).
@@ -510,11 +522,13 @@ namespace ShadowCasterManager
 		int ancestryEpoch = -1;                    ///< epoch of the last parent-chain walk
 		int classEpoch = -1;                       ///< epoch its static / dynamic class last changed after its first sighting
 		const RE::TESObjectREFR* owner = nullptr;  ///< reference the geometry belongs to; its parts move as one
+		RE::FormID ownerId = 0;                    ///< owner's form ID, read when owner was; owner may be freed since
+		const RE::NiNode* parent = nullptr;        ///< node the geometry hung under when classified
 	};
 	// Pruned periodically by ScheduleShadowCasters (ShadowScheduler.cpp).
 	extern ankerl::unordered_dense::map<RE::BSGeometry*, CasterMobility> s_casterMobility;
-	/// Motion of each reference's casters; a key only, never dereferenced.
-	extern ankerl::unordered_dense::map<const RE::TESObjectREFR*, ObjectMotion> s_ownerMotion;
+	/// Motion of each reference's casters; the address is a key only, never dereferenced.
+	extern ankerl::unordered_dense::map<OwnerMotionKey, ObjectMotion> s_ownerMotion;
 	extern int s_casterClassEpoch;
 
 	// Camera position captured at accumulate start (EnableLight, writer); the
@@ -542,8 +556,6 @@ namespace ShadowCasterManager
 	/// True while interior cell BSPortalGraph is transitionally null.
 	bool IsPortalGraphTransitioning();
 
-	/// Engine count of focus shadow actors.
-	int GetFocusShadowActorCount();
 	bool GetSunBool2();
 
 	/// Recomputes cached shadow-cull distance from settings.
@@ -552,7 +564,6 @@ namespace ShadowCasterManager
 	/// Couples shadow-cull distance to light fade-out distance.
 	void ApplyShadowToLightFadeMatch();
 
-	bool* GetFocusShadowSelected();
 	uint64_t* GetSunPtr();
 	uint32_t* GetAccumLightSlot();
 	uint32_t* GetMaskIndex();
@@ -567,8 +578,6 @@ namespace ShadowCasterManager
 	float GetVRDRSHeightRatio();
 
 	// Engine function wrappers
-	void GameSetupFocusShadowAccumulators(RE::BSShadowLight* light);
-	void GameSetupFocusShadowMaps(RE::BSShadowLight* light, RE::NiCamera* cam);
 	void GameEnableLight(RE::ShadowSceneNode* ssn, RE::BSLight* light);
 	void GameSetShadowCasterSlot(RE::ShadowSceneNode* ssn, RE::BSLight* light, uint32_t index, uint32_t unk);
 	void GameClearPortalVisibility(RE::BSPortalGraphEntry* entry);
@@ -645,7 +654,9 @@ namespace ShadowCasterManager
 	uint32_t AtlasCapacityCells();
 	uint32_t CellsForScale(float scale);
 	bool EnsureSlotTile(int32_t poolSlot, float scale);
-	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete = true);
+	/// Last game frame whose dynamic casters reached the sampled tile.
+	int32_t GetSampledCasterFrame(int32_t poolSlot);
+	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete, int32_t a_casterFrame = -1);
 
 	/// Sampling parameters belonging to the rendered tile depth.
 	struct ShadowBakeSnapshot
@@ -670,6 +681,8 @@ namespace ShadowCasterManager
 	/// would refill the same rect: a staged promotion is not a fit.
 	bool SlotTileFits(int32_t poolSlot, float scale);
 	int32_t FindFreeSlotByOwner(const void* a_owner);
+	/// True when this owner's depth can be sampled, including a tile awaiting reassignment.
+	bool HasSampledShadowForOwner(const void* a_owner);
 	void DumpSlotTileRegion(int32_t poolSlot, uint32_t a_stamp);
 
 	/// Slot's tile shader UV transform.
@@ -707,6 +720,9 @@ namespace ShadowCasterManager
 	/// Copies slot's static tile into live atlas tile, multiplying baked depth by
 	/// depthScale (bake radius / live radius) so it stays valid under radius flicker.
 	void CopyStaticTileToLive(int32_t poolSlot, float depthScale);
+
+	/// Readies the shaders and buffers WarpStaticTileToLive needs for the slot's tile. False when one cannot be made.
+	bool PrepareStaticWarp(int32_t poolSlot);
 
 	/// Reprojects the slot's static tile (baked at the pose given by invBake, normalised by
 	/// bakeRadius) onto the light's current pose (liveProj, liveRadius) and writes it into the

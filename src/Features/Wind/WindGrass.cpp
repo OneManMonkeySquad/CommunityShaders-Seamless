@@ -1,5 +1,7 @@
 #include "Wind.h"
+#include "WindStorm.h"
 
+#include "Features/Wind/Grass/GrassFlutterProbe.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "State.h"
@@ -139,6 +141,14 @@ void Wind::UpdateGrassWindSpring(bool a_compute)
 		data.transientFlutterHalfLife = sanitizedSettings.grassTransientFlutterHalfLife;
 		data.flutterGustInfluence = sanitizedSettings.grassWindFlutterGustInfluence;
 		data.flutterWaveScale = sanitizedSettings.grassWindFlutterWaveScale;
+		const float stormResponse = windStorminess * sanitizedSettings.windFieldStormStrength;
+		data.ambientRippleScale = WindStorm::RippleScale(stormResponse, sanitizedSettings.grassWindStormRipple);
+		// With both storm wave sliders at 0 the storm waves equal the normal ones, so the shader skips them.
+		data.stormWave = sanitizedSettings.grassWindStormWaveSpeed > 0.0f || sanitizedSettings.grassWindStormWaveVariation > 0.0f ?
+		                     std::clamp(stormResponse, 0.0f, 1.0f) :
+		                     0.0f;
+		data.stormVariation = sanitizedSettings.grassWindStormWaveVariation;
+		data.stormPhase = static_cast<float>(grassState.stormPhase);
 		data.flutterAmplitudeResponse = float3(
 			sanitizedSettings.grassWindFlutterAmplitudeResponse[0],
 			sanitizedSettings.grassWindFlutterAmplitudeResponse[1],
@@ -253,6 +263,9 @@ void Wind::UpdateGrassWindSpring(bool a_compute)
 			data.fields[qualityIndex].fieldAvailable = grassState.springFieldAvailable[qualityIndex] ? 1u : 0u;
 		}
 		grassState.springConstantBuffer->Update(data);
+		const auto& probeField = data.fields[0];
+		GrassFlutterProbe::Update(context, grassState.springResponseTextures[0][grassState.springTextureIndices[0]]->resource.get(),
+			probeField.fieldMinimum.x, probeField.fieldMinimum.y, probeField.fieldSize, probeField.textureSize, center.x, center.y);
 	}
 
 	ID3D11Buffer* springBuffer = grassState.springConstantBuffer->CB();
@@ -275,6 +288,37 @@ void Wind::UpdateGrassWindSpring(bool a_compute)
 		context->VSSetShaderResources(108, static_cast<UINT>(previousSpringSrvs.size()), previousSpringSrvs.data());
 		context->VSSetSamplers(14, ARRAYSIZE(samplers), samplers);
 	}
+}
+
+void Wind::AdvanceGrassStormPhase()
+{
+	Settings sanitizedSettings = settings;
+	SanitizeSettings(sanitizedSettings);
+	const double wavePhaseStep = static_cast<double>(windFieldTravelDelta) * WindStorm::kGrassFlutterPhasePerUnit *
+	                             static_cast<double>(sanitizedSettings.grassWindFlutterFrequency);
+	grassState.stormPhase = WindStorm::WrapStormTimer(
+		grassState.stormPhase + WindStorm::StormTimeStep(wavePhaseStep, sanitizedSettings.grassWindStormWaveSpeed,
+									windStorminess * sanitizedSettings.windFieldStormStrength));
+}
+
+void Wind::AdvanceGrassStormTime(float a_step)
+{
+	grassState.previousVanillaStormTime = grassState.vanillaStormTime;
+	Settings sanitizedSettings = settings;
+	SanitizeSettings(sanitizedSettings);
+	grassState.vanillaStormTime += WindStorm::StormTimeStep(a_step, sanitizedSettings.grassWindStormWaveSpeed,
+		windStorminess * sanitizedSettings.windFieldStormStrength);
+	if (!std::isfinite(grassState.vanillaStormTime))
+		grassState.vanillaStormTime = grassState.previousVanillaStormTime = 0.0;
+}
+
+float2 Wind::GetGrassStormTimers(float a_timeBase, float a_prevTimeBase, float a_wavePeriod) const
+{
+	const auto wrap = [&](float a_base, double a_extra) {
+		return static_cast<float>(WindStorm::WrapStormTimer(
+			(static_cast<double>(a_base) + a_extra) * static_cast<double>(a_wavePeriod)));
+	};
+	return { wrap(a_timeBase, grassState.vanillaStormTime), wrap(a_prevTimeBase, grassState.previousVanillaStormTime) };
 }
 
 ID3D11ShaderResourceView* Wind::GetGrassWindSpringDebugSRV() const

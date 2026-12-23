@@ -5,6 +5,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Game.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
@@ -29,9 +30,9 @@ float2 GetRainProjectionJitter(uint eyeIndex)
 #	if defined(VSHADER)
 #		include "Common/RainCurtain.hlsli"
 #		include "Common/WindField.hlsli"
+#		include "Common/WindUnits.hlsli"
 namespace RainWind
 {
-	static const float UnitsPerSecondPerFieldSpeed = 400.0;
 	static const uint ResponseTaps = 4;
 
 	// Gust velocity averaged over the response time: the gust pattern advects with the field's
@@ -53,6 +54,11 @@ namespace RainWind
 	}
 }
 #	endif
+#endif
+
+#if defined(PHYSICAL_SKY) && defined(RAIN)
+#	include "Common/ColorManagement.hlsli"
+#	include "PhysicalSky/Lightning.hlsli"
 #endif
 
 #if !defined(DYNAMIC_CUBEMAPS) && defined(IBL)
@@ -184,7 +190,7 @@ VS_OUTPUT main(VS_INPUT input)
 		                        RainWind::SampleLaggedGust(worldPosition, responseSeconds) :
 		                        WindField::SampleCurrentComponents(worldPosition).gustVelocity;
 		WindField::TransientImpulseSample impulse = WindField::SampleCurrentTransientImpulses(worldPosition);
-		float3 gust = float3((laggedGust + impulse.velocity).xy, 0.0f) * (RainWind::UnitsPerSecondPerFieldSpeed * SharedData::rainRefractionSettings.WindInfluence);
+		float3 gust = float3((laggedGust + impulse.velocity).xy, 0.0f) * (WindField::UnitsPerSecondPerFieldSpeed * SharedData::rainRefractionSettings.WindInfluence);
 		float secondsFallen = (1.0 - normalizedPosition.z) * fVars2.x / max(abs(Velocity.z), EPSILON_DIVISION);
 		msPosition.xyz += gust * min(secondsFallen, responseSeconds);
 		rainVelocity += gust * (abs(Velocity.z) / max(SharedData::rainRefractionSettings.FallSpeed, EPSILON_DIVISION));
@@ -438,6 +444,7 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 
 #	if defined(REFRACTIVE_RAIN)
 #		include "Common/BRDF.hlsli"
+#		include "Common/LightDisk.hlsli"
 
 namespace Raindrop
 {
@@ -458,23 +465,24 @@ struct ParticleSurface
 };
 
 /** @brief Light a particle sends toward the viewer from lightColor scaled by intensity, arriving along L (toward the light). */
-float3 ShadeLight(ParticleSurface surface, float3 lightColor, float intensity, float3 L)
+float3 ShadeLight(ParticleSurface surface, float3 lightColor, float intensity, float3 L, float2 disk = float2(0.0, 1.0))
 {
 #	if defined(REFRACTIVE_RAIN)
 	if (surface.isRaindrop) {
 		if (intensity <= 0.0)
 			return 0.0;
 
-		float3 H = (surface.view + L) * rsqrt(max(dot(surface.view + L, surface.view + L), Raindrop::HalfVectorEpsilon));
-		float NdotL = saturate(dot(surface.normal, L));
+		const float3 specularLight = LightDisk::SpecularDirection(surface.normal, surface.view, L, disk);
+		float3 H = (surface.view + specularLight) * rsqrt(max(dot(surface.view + specularLight, surface.view + specularLight), Raindrop::HalfVectorEpsilon));
+		float NdotL = saturate(dot(surface.normal, specularLight));
 		float NdotV = saturate(dot(surface.normal, surface.view));
 		float NdotH = saturate(dot(surface.normal, H));
 		float VdotH = saturate(dot(surface.view, H));
 		float3 specular = BRDF::D_GGX(Raindrop::Roughness, NdotH) * BRDF::Vis_SmithJointApprox(Raindrop::Roughness, NdotV, NdotL) *
-		                  BRDF::F_Schlick(Raindrop::WaterF0, VdotH) * NdotL;
+		                  BRDF::F_Schlick(Raindrop::WaterF0, VdotH) * NdotL * LightDisk::GGXNormalization(Raindrop::Roughness, disk);
 
 		// A light behind the drop is seen through it along the refracted view ray; normalized Phong lobe
-		float transmissionLobe = pow(saturate(dot(surface.refractDir, L)), Raindrop::TransmissionExponent) * (Raindrop::TransmissionExponent + 2.0) / Math::TAU;
+		float transmissionLobe = LightDisk::PhongCosine(surface.refractDir, L, Raindrop::TransmissionExponent, disk) * (Raindrop::TransmissionExponent + 2.0) / Math::TAU;
 		float3 transmission = transmissionLobe * (1.0 - BRDF::F_Schlick(Raindrop::WaterF0, NdotV));
 
 		return Color::IrradianceToLinear(lightColor) * intensity * (specular + transmission);
@@ -527,6 +535,11 @@ void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface,
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
 			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
+			// Rain uses the luminous cloud's finite solid angle below.
+			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)
+				continue;
+#		endif
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
 
@@ -667,11 +680,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			dirLightColor = Color::AdjustUtilityColor(Color::GamutTransform(SharedData::SeamlessRemoteDirColor(seamlessRoom).xyz), SharedData::csUtilitySettings.directionalLightColor);
 			dirLightDirection = SharedData::SeamlessRemoteDirDirection(seamlessRoom).xyz;
 		}
-		float3 directLighting = ShadeLight(drop, dirLightColor, dirShadow, dirLightDirection);
+		float3 directLighting = ShadeLight(drop, dirLightColor, dirShadow, dirLightDirection, LightDisk::DirectionalSource());
 #		if defined(EFFECTS11)
 		float pointLightingScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
 #		else
 		float pointLightingScale = 1.0;
+#		endif
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
+		const float3 lightningPosition = posWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		[unroll] for (uint emitter = 0u; emitter < 2u; ++emitter)
+		{
+			const float3 lightningDirection = normalize(Lightning::Emitter(emitter).xyz - lightningPosition);
+			directLighting += ShadeLight(drop, ColorManagement::LinearToScene(Lightning::IncidentFrom(emitter, lightningPosition)), 1.0, lightningDirection);
+		}
 #		endif
 		if (!seamlessOutdoorLit)
 			AddPointLighting(posWS.xyz, eyeIndex, drop, pointLightingScale, directLighting);
@@ -681,6 +702,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		psout.Normal = float4(0, 1, 0, alpha);
 		if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 			psout.Color.xyz = Color::SceneLinearToGamma(psout.Color.xyz);
+		psout.Color.rgb = PreExposure::EncodeScene(psout.Color.rgb);
 		return psout;
 	}
 #	endif
@@ -700,6 +722,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.w = grayScaleAlpha;
 #	endif
 
+#	if defined(ENVCUBE)
 	float3 propertyColor = 0.0;
 
 	float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(screenPosition * SharedData::BufferDim.zw);
@@ -711,24 +734,31 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirShadow;
 	float3 dirLightColor = GetDirLightColor(positionWS.xyz, screenPosition, eyeIndex, dirShadow);
+	dirLightColor *= dirShadow;
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
+	dirLightColor = ColorManagement::SceneColor::ScaleAndAddLinear(dirLightColor, 1.0, Lightning::Incident(positionWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz) * (1.0 / 3.14159265));
+#		endif
 	float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(float3(0, 0, 1))));
 	// SeamlessSkyrim: the street's light (seamlessOutdoorLit), converted as the world's above.
 	if (seamlessOutdoorLit) {
 		dirLightColor = Color::AdjustUtilityColor(Color::GamutTransform(SharedData::SeamlessRemoteDirColor(seamlessRoom).xyz), SharedData::csUtilitySettings.directionalLightColor);
 		ambientColor = Color::Ambient(max(0, SharedData::SeamlessRemoteAmbientFor(float3(0, 0, 1), seamlessRoom)));
 	}
-#	if defined(IBL)
+#		if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL && !seamlessOutdoorLit) {
-		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1));
+		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1), positionWS.xyz);
 	}
-#	endif
+#		endif
 
 	const ParticleSurface unlit = (ParticleSurface)0;
-	propertyColor += dirLightColor * dirShadow;
+	propertyColor += dirLightColor;
 	propertyColor += ambientColor;
 	// The interior's own lights don't reach the street merged into it.
 	if (!seamlessOutdoorLit)
 		AddPointLighting(positionWS.xyz, eyeIndex, unlit, 1.0, propertyColor);
+#	else
+	float3 propertyColor = ColorScale;
+#	endif
 
 	psout.Color.xyz = propertyColor * baseColor.xyz;
 	psout.Color.w = baseColor.w;
@@ -737,6 +767,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Color.xyz = Color::SceneLinearToGamma(psout.Color.xyz);
 
+	psout.Color.rgb = PreExposure::EncodeScene(psout.Color.rgb);
 	return psout;
 }
 #endif

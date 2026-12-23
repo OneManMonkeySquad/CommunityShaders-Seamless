@@ -147,6 +147,7 @@ public:
 		bool isDefine = false;
 		bool isHidden = false;
 		bool isTopLevel = false;
+		bool hasRootAlias = false;  ///< Unambiguous ungrouped address for weather files and overlays after group recovery.
 		std::string uniqueName;
 		std::vector<UIBindingInfo> uiBindings;
 		bool ignorePerfMode = false;
@@ -172,7 +173,7 @@ public:
 	static int GetComponentCount(UIVariableType type);
 	/** @brief The ini key a variable is saved under: its UniqueName, else Group.UIName. */
 	static std::string GetVariableIniKey(const UIVariable& uiVar);
-	/** @brief Removes spaces around dots, which D3DPreprocess and ENB's #x place differently. */
+	/** @brief Matches INI keys regardless of case and spaces around dots. */
 	static std::string NormalizeIniKey(std::string_view key);
 	static void CaptureBaseValue(UIVariable& uiVar);
 	/** @brief Records the current value as the shader default. Only meaningful before the ini is applied. */
@@ -287,7 +288,7 @@ public:
 	bool SetVectorVariable(const std::string& variableName, const void* data, uint32_t size);
 
 	void UpdateExternBindings();
-	void RenderPasses(ID3DX11EffectTechnique* technique, ID3D11RenderTargetView* outputRTV, uint32_t passOffset = 0);
+	bool RenderPasses(ID3DX11EffectTechnique* technique, ID3D11RenderTargetView* outputRTV, uint32_t passOffset = 0);
 
 	// UI annotation helpers (public for ENBExtender access)
 	std::string GetUIAnnotation(ID3DX11EffectVariable* variable, const std::string& annotationName);
@@ -325,8 +326,18 @@ private:
 
 	void LoadTechniques();
 	void LoadUITechniques();
-	ID3D11RenderTargetView* GetRenderTargetView(const std::string& renderTargetName, ID3D11RenderTargetView* fallback);
+	TextureManager::Texture* GetRenderTarget(const std::string& renderTargetName, TextureManager::Texture* fallback);
+	ID3D11ShaderResourceView* CopyPassInput(const TextureManager::Texture& input);
+	TextureManager::Texture passInputCopy;
 
 	void LoadUIVariableValue(UIVariable& uiVar);
 	void LoadVariableFromString(UIVariable& uiVar, const std::string& value);
+
+	/** @brief Each ini key once, with the last value written to it, in first-write order. */
+	std::vector<std::pair<std::string, std::string>> SerializeValues() const;
+	/** @brief Records the current values as the ones on disk. */
+	void CaptureSavedValues();
+
+	/// Ini values as last loaded or saved, so Save writes only edited keys and an unedited preset needs no write access.
+	std::unordered_map<std::string, std::string> savedValues;
 };

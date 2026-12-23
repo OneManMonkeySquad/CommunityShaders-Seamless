@@ -42,7 +42,6 @@ jobs:
                       .github/scripts
                       .github/configs
                       .github/assets/logo
-                      tools/feature-flip-impact.py
                       tools/verify_shader_cache.py
                       tools/build-shader-cache.py
 
@@ -136,7 +135,7 @@ jobs:
                       fi
                     elif gh release download "$RELEASE_TAG" --pattern "ShaderCache-${runtime}-${RELEASE_TAG}.7z" --dir dist 2>/dev/null; then
                       rm -rf cache-check && mkdir cache-check
-                      if 7z x -y -ocache-check "$target" >/dev/null && cache_is_sound cache-check/ShaderCache; then
+                      if 7z x -y -ocache-check "$target" >/dev/null && cache_is_sound cache-check/SKSE/Plugins/CommunityShaders/PrecompiledShaderCache; then
                         echo "Preserved existing $target"
                       else
                         rm -f "$target"
@@ -169,11 +168,12 @@ jobs:
                   mkdir -p fomod-work/core
                   7z x -y -ofomod-work/core "$aio_7z" >/dev/null
 
-                  if compgen -G "flip-impact/FeatureFlipImpact-*.json" >/dev/null; then
-                    pip install --quiet pyyaml
-                    python3 tools/feature-flip-impact.py --merge flip-impact/FeatureFlipImpact-*.json --output fomod-work/core/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
+                  if [ -f flip-impact/FeatureFlipImpact.json ]; then
+                    mkdir -p fomod-work/core/SKSE/Plugins/CommunityShaders
+                    cp flip-impact/FeatureFlipImpact.json fomod-work/core/SKSE/Plugins/CommunityShaders/
                   else
-                    echo "::warning::No feature flip impact tables; release ships without compile-impact tiers."
+                    echo "::warning::No compile timings; release ships without compile-impact tiers or estimates."
+                    echo "No compile timings for ${RELEASE_TAG}: this release has no compile-impact tiers or estimates." >> "$GITHUB_STEP_SUMMARY"
                   fi
 
                   args=(--core fomod-work/core --version "$RELEASE_TAG" --output fomod-work/staged)
@@ -183,8 +183,9 @@ jobs:
                     cache_7z="dist/ShaderCache-${runtime}-${RELEASE_TAG}.7z"
                     [ -f "$cache_7z" ] || continue
                     mkdir -p "fomod-work/${key}"
-                    if 7z x -y -o"fomod-work/${key}" "$cache_7z" >/dev/null && [ -d "fomod-work/${key}/ShaderCache" ]; then
-                      args+=("--${key}-cache" "fomod-work/${key}/ShaderCache")
+                    pack="fomod-work/${key}/SKSE/Plugins/CommunityShaders/PrecompiledShaderCache"
+                    if 7z x -y -o"fomod-work/${key}" "$cache_7z" >/dev/null && [ -d "$pack" ]; then
+                      args+=("--${key}-cache" "$pack")
                     else
                       echo "::warning::Could not extract ${cache_7z}; the FOMOD omits the ${runtime} cache option."
                     fi

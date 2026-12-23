@@ -9,9 +9,12 @@
 #include "Features/Wind/UI/WindUIState.h"
 #include "Features/Wind/WindEffects/WindEffect.h"
 #include "Features/Wind/WindField.h"
+#include "Features/Wind/WindShift.h"
 #include "I18n/I18n.h"
 
 #include <array>
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -69,6 +72,19 @@ struct Wind : Feature
 		uint64_t frameId{};
 	};
 
+	/** @brief What the snow and rain emitter offsets follow: the unsmoothed storm shift and the gust at the camera. */
+	struct PrecipitationWind
+	{
+		bool shifts{};              // storm wind shifts are on
+		bool gustPush{};            // Precipitation Gust is above 0
+		float precipitationGust{};  // Precipitation Gust setting, 0-4
+		float shiftAngle{};         // radians from the weather's direction
+		float shiftSpeedScale{ 1.0f };
+		float2 shiftDirection{ 1.0f, 0.0f };  // unit weather direction turned by shiftAngle
+		float weatherSpeed{};                 // 0-1, the weather's wind speed
+		float cameraGust{};                   // 0-1 gust at the camera now
+	};
+
 	Wind();
 
 	virtual std::string GetName() override { return "Wind"; }
@@ -104,7 +120,8 @@ struct Wind : Feature
 		ProjectileMagic,
 		WeaponThrowVR,
 		Explosion,
-		HeavyImpact
+		HeavyImpact,
+		ProjectileFlight
 	};
 
 	/** @brief Marks whether a transient's triggering event already applies native Havok force. */
@@ -130,6 +147,8 @@ struct Wind : Feature
 		TransientWindSourcePriority priority;
 		TransientWindPhysics physics = TransientWindPhysics::Wind;
 	};
+
+	using TransientWindSourceObserver = void (*)(const WindField::TransientWindSource&, TransientWindSourceOwner);
 
 	Settings settings;
 	WindUIState uiState;
@@ -159,6 +178,18 @@ struct Wind : Feature
 	float previousWindFieldTransitionBlend = 1.0f;
 	bool windFieldTransitionActive = false;
 	float windFieldSelectedSpeed = 0.0f;
+	/** Blended weather storminess, 0-1, before the storm strength setting. */
+	float windStorminess = 0.0f;
+	bool snapWindStorminess = true;
+	/** Blended weather rain and snow, 0-1, and the weather wind speed, 0-1: inputs of the storm wind shifts. */
+	float windRain = 0.0f;
+	float windSnow = 0.0f;
+	float windWeatherSpeed = 0.0f;
+	/** Storm wind shift now: raw for snow and rain, smoothed for grass and trees. */
+	WindShift::Shift windShiftRaw{};
+	WindShift::SmoothedShift windShiftSmoothed{};
+	float windCameraGust = 0.0f;
+	bool windShiftActive = false;
 	bool windFieldHasPreviousSample = false;
 	WindField::WindTuning windFieldTuning{};
 
@@ -206,6 +237,8 @@ struct Wind : Feature
 	 */
 	[[nodiscard]] bool GetPublishedAmbientWind(float2& o_direction, float& o_speed) const noexcept;
 	void QueueTransientWindImpulse(const WindField::TransientWindSource& a_impulse);
+	/** @brief Sets the observer notified after a transient source is queued; nullptr clears it. */
+	void SetTransientWindSourceObserver(TransientWindSourceObserver a_observer) noexcept;
 	void QueueTransientWindSource(const WindField::TransientWindSource& a_source,
 		TransientWindSourceOwner a_owner, TransientWindSourcePriority a_priority,
 		TransientWindPhysics a_physics = TransientWindPhysics::Wind);
@@ -223,15 +256,27 @@ struct Wind : Feature
 	[[nodiscard]] float GetEffectiveWindGustAmplitude() const { return runtimeState.treeWindTest.enabled ? runtimeState.treeWindTest.gustAmplitude : settings.windFieldGustAmplitude; }
 	[[nodiscard]] float GetEffectiveWindGustAdvectionMultiplier() const { return runtimeState.treeWindTest.enabled ? runtimeState.treeWindTest.gustAdvectionMultiplier : settings.windFieldGustAdvectionMultiplier; }
 	void UpdateGrassWindSpring(bool a_compute = false);
+	/** @brief Advances the grass storm wave time by the vanilla grass wave's own time step; Grass Optimizations calls it once per cull. */
+	void AdvanceGrassStormTime(float a_step);
+	/** @brief Grass storm wave time now (x) and last frame (y) for a bucket, wrapped for the shader; both 0 until a wave applies. */
+	[[nodiscard]] float2 GetGrassStormTimers(float a_timeBase, float a_prevTimeBase, float a_wavePeriod) const;
+	/** @brief The published storm shift and camera gust, for the precipitation hooks. */
+	[[nodiscard]] PrecipitationWind GetPrecipitationWind() const noexcept;
 	void UpdateTreeWindSpring();
 	void RecreateGrassWindSpringTextures(uint32_t a_qualityIndex, uint32_t a_textureSize);
 	[[nodiscard]] ID3D11ShaderResourceView* GetGrassWindSpringDebugSRV() const;
 
 private:
 	bool IsTreeBendRenderPass(const RE::BSRenderPass* a_pass) const;
+	/** @brief Offsets the snow or rain emitter this particle pass draws by the storm shift and gust push; the returned callable restores it. */
+	std::function<void()> BeginPrecipitationPass(const RE::BSRenderPass* a_pass);
 	void UpdateWind();
 	void AdvanceWindHistory(float a_frameTime);
 	void UpdateWeatherWind();
+	void UpdateStormShift();
+	void ApplyStormShift(WindField::Field& a_field) const;
+	void AdvanceGrassStormPhase();
+	void UpdateStorminess(float a_frameTime);
 	void UpdateWindField(const float3& a_direction, float a_speed, float a_frameTime);
 	void UpdateTransientWindImpulses(float a_frameTime);
 	struct ManagedTransientWindSource
@@ -255,9 +300,11 @@ private:
 	std::vector<ManagedTransientWindSource> attachedTransientWindSources;
 	uint64_t transientWindSourceSequence = 0;
 	std::mutex transientWindImpulseMutex;
+	std::atomic<TransientWindSourceObserver> transientWindSourceObserver{ nullptr };
 	struct PublishedWindState
 	{
 		WindField::WindTuning tuning{};
+		PrecipitationWind precipitation{};
 		WindField::Field current{};
 		WindField::Field transition{};
 		float transitionBlend{ 1.0f };

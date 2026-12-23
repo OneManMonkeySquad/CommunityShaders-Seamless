@@ -10,6 +10,9 @@ private:
 	struct RuntimeCache;
 
 public:
+	/** @brief Largest plausible worldspace extent in cells; plugins can set bounds far past any landscape. */
+	static constexpr int32_t kMaxWorldspaceCells = 512;
+
 	/** @brief Describes a single water tile placement with position, size, and water form data. */
 	struct Instruction
 	{
@@ -74,6 +77,12 @@ public:
 	bool IsBuildRunning() const { return async.running.load(); }
 	/** @brief Returns whether the last asynchronous cache build failed. */
 	bool HasBuildFailed() const { return async.failed.load(); }
+	/** @brief Waits for the initial disk build and runtime cache publication. */
+	void WaitForBuild()
+	{
+		if (async.monitor.joinable())
+			async.monitor.join();
+	}
 	/** @brief Returns a thread-safe snapshot of the current build progress. */
 	BuildProgressSnapshot GetBuildProgressSnapshot() const { return buildProgress.Snapshot(); }
 
@@ -136,9 +145,9 @@ private:
 	struct AsyncBuild
 	{
 		std::unique_ptr<BS::thread_pool<>> pool;
-		std::jthread monitor;
 		std::atomic<bool> running{ false };
 		std::atomic<bool> failed{ false };
+		std::jthread monitor;
 	};
 
 	struct BuildProgress
@@ -192,7 +201,6 @@ private:
 	};
 
 	BuildProgress buildProgress;
-	AsyncBuild async;
 
 	using CacheMap = std::unordered_map<std::string, std::shared_ptr<RuntimeCache>>;
 
@@ -203,6 +211,7 @@ private:
 	std::shared_ptr<RuntimeCache> currentCache;
 	std::string currentWorldSpace;
 	const RE::TESWorldSpace* currentWorldSpacePtr = nullptr;
+	AsyncBuild async;
 
 	/** @brief Same as SetCurrentWorldSpace, but assumes currentCacheMutex is already held. */
 	bool SetCurrentWorldSpaceLocked(const RE::TESWorldSpace* worldSpace);

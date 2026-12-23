@@ -81,9 +81,9 @@ namespace Permutation
 		static const uint IsAurora = (1 << 10);
 		static const uint IsMoon = (1 << 11);
 		static const uint NoSkyScattering = (1 << 9);
+		static const uint IsSecunda = (1 << 14);
 		static const uint ProjectedTextureIsSRGB = (1 << 12);
 		static const uint GrassPBR = (1 << 13);
-		static const uint SeamlessShift = 14;  // SeamlessSkyrim: bits 14-18, the shape's tag (Common/Seamless.hlsli)
 		// Fork-only flags reserve the high end so upstream's next sequential flag never collides.
 		static const uint TreeBend = (1u << 28);
 		static const uint IsEye = (1u << 31);
@@ -93,6 +93,7 @@ namespace Permutation
 		static const uint CaptureReflectionRadiance = (1u << 26);
 		static const uint MenuItem = (1u << 20);
 		static const uint CarriedShadowLight = (1u << 19);
+		static const uint WaterFlowmapAtlas = (1u << 18);
 #if defined(SNOW_COVER) && defined(PSHADER)
 		static const uint NoSnow = (1u << 25);
 		static const uint NoFoliageTint = (1u << 24);
@@ -112,6 +113,7 @@ namespace Permutation
 		static const int THLand5HasDisplacement = (1 << 5);
 		static const int THLandHasDisplacement = (1 << 9);
 		static const int TVMeshVariation = (1 << 10);
+		static const uint SeamlessShift = 26;  // SeamlessSkyrim: bits 26-30, the shape's tag (Common/Seamless.hlsli)
 	}
 
 	cbuffer PerShader : register(b4)
@@ -136,7 +138,7 @@ namespace Permutation
 		float TreeLeafBaseWindFlutterGain;
 		uint EnableAmbientGrassWind;
 
-		float GrassWindPadding;
+		float MaterialEmissiveMultiplier;
 		float GrassWindFlutterStrength;
 		float GrassWindFlutterFrequency;
 		float GrassWindSensitivity;
@@ -155,6 +157,8 @@ namespace Permutation
 		float4 TreeWindProbeTop;
 		float GrassCanopyHeight;
 		float3 canopyPadding;
+
+		float4 PerDrawFeatureData[6];
 	};
 
 	bool IsReflectionRadianceCapture()
@@ -164,4 +168,6 @@ namespace Permutation
 	}
 
 }
+
+#include "Common/PreExposure.hlsli"
 #endif  // __PERMUTATION_DEPENDENCY_HLSL__

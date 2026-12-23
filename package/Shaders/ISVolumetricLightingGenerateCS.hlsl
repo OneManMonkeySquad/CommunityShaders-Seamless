@@ -3,7 +3,7 @@
 #include "Common/ReverseZ.hlsli"
 #include "Common/VR.hlsli"
 
-#if defined(CSHADER)
+#if defined(COMPUTESHADER)
 SamplerState ShadowmapSampler : register(s0);
 SamplerState ShadowmapVLSampler : register(s1);
 SamplerState InverseRepartitionSampler : register(s2);
@@ -22,6 +22,15 @@ RWTexture3D<float> DensityRW : register(u0);
 #	include "Common/SharedData.hlsli"
 
 #	include "Common/ShadowSampling.hlsli"
+
+#	if defined(PHYSICAL_SKY)
+#		include "PhysicalSky/Common.hlsli"
+#	endif
+
+#	if defined(EXP_HEIGHT_FOG)
+#		define SampColorSampler ShadowmapSampler
+#		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
+#	endif
 
 cbuffer PerTechnique : register(b0)
 {
@@ -122,6 +131,16 @@ cbuffer PerTechnique : register(b0)
 
 #	if defined(TERRAIN_SHADOWS) || defined(CLOUD_SHADOWS) || defined(LOD_SHADOWS)
 	shadowContribution *= sqrt(ShadowSampling::GetWorldShadow(positionWS.xyz, PosAdjust[eyeIndex], eyeIndex));
+#	endif
+
+#	if defined(EXP_HEIGHT_FOG)
+	if (SharedData::exponentialHeightFogSettings.enabled)
+		shadowContribution *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS.xyz, PosAdjust[eyeIndex]);
+#	endif
+
+#	if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled)
+		shadowContribution *= PhysSky::GetDirlightTransmittance(positionWS.xyz + PosAdjust[eyeIndex], ShadowmapSampler, true).x;
 #	endif
 
 	float vl = shadowContribution * densityContribution * phaseContribution;

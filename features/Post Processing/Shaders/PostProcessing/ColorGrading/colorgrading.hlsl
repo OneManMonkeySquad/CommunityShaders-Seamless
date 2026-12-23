@@ -1,69 +1,22 @@
-#include "Common/Color.hlsli"
 #include "Common/ColorSpaces.hlsli"
 #include "Common/Math.hlsli"
+#include "PostProcessing/ColorGrading/Apply.hlsli"
 #include "PostProcessing/ColorGrading/Include/Highlights.hlsli"
 #include "PostProcessing/fullscreen.hlsli"
 
-#define LUT_SIZE 64
-
 Texture2D<float4> TexColor : register(t0);
-Texture3D<float4> TexLUT : register(t1);
-
-SamplerState LinearSampler : register(s0);
-
-#include "PostProcessing/ColorGrading/Include/OpenDRTConfig.hlsli"
-
-cbuffer ColorCB : register(b1)
-{
-	float4 asccdl[3];
-	float4 liftgammagain[3];  // lift，gamma，gain
-	float4 inOutGamma;        // .z = input gamma, .w = output gamma
-	float4 inputLuminance;
-	float4 oklchSaturation;
-	float4 oklchColorMixer[7];
-	float4 contrast;
-	float4 pivot;
-	float4 exposureTemperatureTint;
-	float4 shadows;
-	float4 midtones;
-	float4 highlights;
-	float4 shadowsHighlightsRange;  // shadowBegin, shadowEnd, highlightBegin, highlightEnd
-
-	float4 tonemapParams[2];
-	float4 inputToWorking[3];    // scene RGB → working color space
-	float4 workingToTonemap[3];  // working → tonemapper native space
-	float4 tonemapToOutput[3];   // tonemapper native → output space
-
-	float4 workingToXYZ[3];  // working → XYZ D65
-	float4 xyzToWorking[3];  // XYZ D65 → working
-
-	float4 workingWhitePoint;  // .xy = D65 reference white of the XYZ matrices
-
-	float4 shadowsOffset;  // SMH color offsets
-	float4 midtonesOffset;
-	float4 highlightsOffset;
-
-	// game value
-	float4 cinematic;  // saturation, brightness, contrast
-	float4 fade;       // color
-	float4 tint;       // color
-
-	uint logType;
-	uint skipLDR;
-	uint skipLUT;
-	uint enableTonemap;
-	uint enableColorSpaceTransform;
-	uint enableHDR;           // HDR display is enabled (auto-set from HDR feature)
-	float hdrPeakNits;        // Maximum display brightness in nits for HDR
-	float hdrPaperWhiteNits;  // Reference white brightness in nits for HDR
-
-	OpenDRTConfig odrtConfig;
-};
+Texture3D<float4> TexDisplayLut0 : register(t2);
+Texture3D<float4> TexDisplayLut1 : register(t3);
+Texture3D<float4> TexDisplayLut2 : register(t4);
+Texture3D<float4> TexDisplayLut3 : register(t5);
+Texture3D<float4> TexFinishingLut0 : register(t6);
+Texture3D<float4> TexFinishingLut1 : register(t7);
+Texture3D<float4> TexFinishingLut2 : register(t8);
+Texture3D<float4> TexFinishingLut3 : register(t9);
 
 #include "PostProcessing/ColorGrading/Include/GT7ToneMapping.hlsli"
 #include "PostProcessing/ColorGrading/Include/OpenDRT.hlsli"
 #include "PostProcessing/ColorGrading/Include/RenoDXToneMapping.hlsli"
-#include "PostProcessing/common.hlsli"
 namespace LogType
 {
 	static const uint ACEScct = (1 << 0);
@@ -251,22 +204,6 @@ float3x3 GetWhiteBalanceMatrix(out bool useWhiteBalance)
 	const float3x3 xyzToWorkingMat = float3x3(xyzToWorking[0].xyz, xyzToWorking[1].xyz, xyzToWorking[2].xyz);
 	const float3x3 workingToXYZMat = float3x3(workingToXYZ[0].xyz, workingToXYZ[1].xyz, workingToXYZ[2].xyz);
 	return mul(xyzToWorkingMat, mul(whiteBalance, workingToXYZMat));
-}
-
-float3 LogToLinear(float3 logColor)
-{
-	const float linearRange = 14.0f;
-	const float linearGrey = 0.18f;
-	const float exposureGrey = 444.0f;
-	return exp2((logColor - exposureGrey / 1023.0) * linearRange) * linearGrey;
-}
-
-float3 LinearToLog(float3 linearColor)
-{
-	const float linearRange = 14.0f;
-	const float linearGrey = 0.18f;
-	const float exposureGrey = 444.0f;
-	return saturate(log2(linearColor) / linearRange - log2(linearGrey) / linearRange + exposureGrey / 1023.0f);
 }
 
 float HDRPaperWhiteNits()
@@ -810,7 +747,63 @@ namespace NeutralGrading
 	static const uint TintFade = 1u << 4;
 }
 
-float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, bool oklchControlsActive, uint neutralControls)
+float3 SampleExternalLut3D(Texture3D<float4> lutTex, float3 uvw, float3 dims)
+{
+	float3 coord = (saturate(uvw) * (dims - 1.0) + 0.5) / dims;
+	return lutTex.SampleLevel(GradingSampler, coord, 0).rgb;
+}
+
+float3 SampleDisplayLutSlot(uint index, float3 uvw, float3 dims)
+{
+	float3 sampled;
+	if (index == 0)
+		sampled = SampleExternalLut3D(TexDisplayLut0, uvw, dims);
+	else if (index == 1)
+		sampled = SampleExternalLut3D(TexDisplayLut1, uvw, dims);
+	else if (index == 2)
+		sampled = SampleExternalLut3D(TexDisplayLut2, uvw, dims);
+	else
+		sampled = SampleExternalLut3D(TexDisplayLut3, uvw, dims);
+	return sampled;
+}
+
+float3 SampleFinishingLutSlot(uint index, float3 uvw, float3 dims)
+{
+	float3 sampled;
+	if (index == 0)
+		sampled = SampleExternalLut3D(TexFinishingLut0, uvw, dims);
+	else if (index == 1)
+		sampled = SampleExternalLut3D(TexFinishingLut1, uvw, dims);
+	else if (index == 2)
+		sampled = SampleExternalLut3D(TexFinishingLut2, uvw, dims);
+	else
+		sampled = SampleExternalLut3D(TexFinishingLut3, uvw, dims);
+	return sampled;
+}
+
+float3 ApplyDisplayLutLogMode(float3 color, uint logMode)
+{
+	if (logMode == 1)
+		return ACEScct(color, false);
+	if (logMode == 2)
+		return ARRIlogC4(color, false);
+	if (logMode == 3)
+		return SonySLog3(color, false);
+	return color;
+}
+
+float3 EvaluateDisplayTransformLut(uint index, float3 sceneColor)
+{
+	DisplayTransformLutSlotCB slot = displayLuts[index];
+	const float3x3 inMat = float3x3(slot.inputMatrix[0].xyz, slot.inputMatrix[1].xyz, slot.inputMatrix[2].xyz);
+	float3 lutInput = mul(inMat, sceneColor);
+	lutInput = ApplyDisplayLutLogMode(lutInput, slot.logMode);
+	float3 lutOutput = SampleDisplayLutSlot(index, lutInput, slot.dimsAndWeight.xyz);
+	const float3x3 outMat = float3x3(slot.outputMatrix[0].xyz, slot.outputMatrix[1].xyz, slot.outputMatrix[2].xyz);
+	return mul(outMat, lutOutput);
+}
+
+float3 BuiltinColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, bool oklchControlsActive, uint neutralControls)
 {
 	// Stage 1: Scene RGB → Working color space
 	if (enableColorSpaceTransform) {
@@ -872,18 +865,43 @@ float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, b
 		color = LiftGammaGain(color, liftgammagain[0].gbar, liftgammagain[1].gbar, liftgammagain[2].gbar);
 	}
 
-	float3 luminanceVectorOutSpace = enableHDR ? float3(0.2627, 0.6780, 0.0593) : float3(0.2126, 0.7152, 0.0722);
-	color = CorrectOutOfRangeColor(color, luminanceVectorOutSpace);
-
 	return color;
 }
 
-float3 ApplyLUT(float3 color)
+float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, bool oklchControlsActive, uint neutralControls)
 {
-	color = LinearToLog(color + LogToLinear(0));
-	color = color * ((LUT_SIZE - 1.0) / LUT_SIZE) + (0.5 / LUT_SIZE);
-	color = TexLUT.SampleLevel(LinearSampler, color, 0).xyz;
-	return color;
+	float3 graded = 0.0;
+
+	[branch] if (builtinGradingWeight > 0.0)
+		graded += BuiltinColorGrading(color, whiteBalance, useWhiteBalance, oklchControlsActive, neutralControls) * builtinGradingWeight;
+
+	[branch] if (displayLutCount > 0)
+	{
+		[loop] for (uint i = 0; i < displayLutCount; ++i)
+			graded += EvaluateDisplayTransformLut(i, color) * displayLuts[i].dimsAndWeight.w;
+	}
+
+	float3 luminanceVectorOutSpace = enableHDR ? float3(0.2627, 0.6780, 0.0593) : float3(0.2126, 0.7152, 0.0722);
+	graded = CorrectOutOfRangeColor(graded, luminanceVectorOutSpace);
+
+	[branch] if (finishingLutCount > 0)
+	{
+		float hdrScale = 1.0;
+		float3 finishingInput = graded;
+		if (enableHDR) {
+			float maxChannel = max(graded.r, max(graded.g, graded.b));
+			if (maxChannel > 1.0) {
+				hdrScale = maxChannel;
+				finishingInput = graded / maxChannel;
+			}
+		}
+		float3 finished = graded * finishingIdentityWeight;
+		[loop] for (uint i = 0; i < finishingLutCount; ++i)
+			finished += (SampleFinishingLutSlot(i, finishingInput, finishingLuts[i].dimsAndWeight.xyz) * hdrScale) * finishingLuts[i].dimsAndWeight.w;
+		graded = CorrectOutOfRangeColor(finished, luminanceVectorOutSpace);
+	}
+
+	return graded;
 }
 
 struct ColorGradingVSOutput
@@ -907,32 +925,26 @@ ColorGradingVSOutput VSColorGrading(uint vertexID : SV_VertexID)
 	output.WhiteBalance2 = whiteBalance[2];
 	output.OklchControlsActive = OklchControlsActive();
 	output.NeutralControls = 0;
-	if (skipLUT) {
-		if (inOutGamma.z == 1.0 && all(cinematic.xyz == 1.0))
-			output.NeutralControls |= NeutralGrading::Input;
-		if (inOutGamma.w == 1.0)
-			output.NeutralControls |= NeutralGrading::Output;
-		if (all(asccdl[0].xyz == 1.0) && all(asccdl[1].xyz == 1.0) && all(asccdl[2].xyz == 0.0))
-			output.NeutralControls |= NeutralGrading::CDL;
-		if (!logType && all(contrast.xyz == 1.0) && all(pivot.xyz != 0.0) && all(isfinite(pivot.xyz)))
-			output.NeutralControls |= NeutralGrading::Contrast;
-		if (tint.w == 0.0 && fade.w == 0.0 && all(isfinite(tint.xyz)) && all(isfinite(fade.xyz)))
-			output.NeutralControls |= NeutralGrading::TintFade;
-	}
+	// Input, Output and TintFade also run around the LUT, so the flags apply with or without skipLUT.
+	if (inOutGamma.z == 1.0 && all(cinematic.xyz == 1.0))
+		output.NeutralControls |= NeutralGrading::Input;
+	if (inOutGamma.w == 1.0)
+		output.NeutralControls |= NeutralGrading::Output;
+	if (all(asccdl[0].xyz == 1.0) && all(asccdl[1].xyz == 1.0) && all(asccdl[2].xyz == 0.0))
+		output.NeutralControls |= NeutralGrading::CDL;
+	if (!logType && all(contrast.xyz == 1.0) && all(pivot.xyz != 0.0) && all(isfinite(pivot.xyz)))
+		output.NeutralControls |= NeutralGrading::Contrast;
+	if (tint.w == 0.0 && fade.w == 0.0 && all(isfinite(tint.xyz)) && all(isfinite(fade.xyz)))
+		output.NeutralControls |= NeutralGrading::TintFade;
 	return output;
 }
 
 float4 GradePixel(ColorGradingVSOutput input)
 {
 	uint2 pixel = (uint2)input.Position.xy;
-	// Game cinematic
 	float3 color = abs(TexColor[pixel].xyz);
 	[branch] if (!(input.NeutralControls & NeutralGrading::Input))
-	{
-		color = pow(color, inOutGamma.z) * cinematic.y;
-		color = Saturation(color, cinematic.x, inputLuminance.xyz);
-		color = LinearContrast(color, cinematic.z, 0.18);
-	}
+		color = ApplyGameCinematic(color);
 
 	// Apply LUT or direct Color Grading
 	if (skipLUT)
@@ -946,16 +958,7 @@ float4 GradePixel(ColorGradingVSOutput input)
 		color = pow(color, inOutGamma.w);
 
 	[branch] if (!(input.NeutralControls & NeutralGrading::TintFade))
-	{
-		// Game tint/fade colors are Rec.709, while HDR grading output is Rec.2020.
-		float luma = Color::RGBToLuminance(color, enableHDR ? Rec2020_2_XYZ_MAT[1] : sRGB_2_XYZ_MAT[1]);
-		float3 outputTint = enableHDR ? Color::BT709ToBT2020(tint.xyz) : tint.xyz;
-		color = lerp(color, luma * outputTint, tint.w);
-
-		// Game fade
-		float3 outputFade = enableHDR ? Color::BT709ToBT2020(fade.xyz) : fade.xyz;
-		color = lerp(color, outputFade, fade.w);
-	}
+		color = ApplyGameTintFade(color);
 
 	return float4(color, 1);
 }

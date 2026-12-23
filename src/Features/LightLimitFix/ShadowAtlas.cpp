@@ -25,6 +25,7 @@ namespace ShadowCasterManager
 	{
 		struct SlotTile
 		{
+			int32_t casterFrame = -1;
 			AtlasAllocator::Tile tile;     ///< SAMPLED rect (content lives here)
 			AtlasAllocator::Tile pending;  ///< promotion target; rasters land here, swapped in once rendered
 			uint32_t escalateFrame = 0;    ///< frame a short-changed slot may retry escalation
@@ -71,7 +72,6 @@ namespace ShadowCasterManager
 			Util::LazyShader<ID3D11ComputeShader> warpCS;
 			Util::LazyShader<ID3D11PixelShader> warpResolvePS;
 			winrt::com_ptr<ID3D11Buffer> warpParams;
-			winrt::com_ptr<ID3D11Buffer> warpResolveParams;
 			struct WarpScratch
 			{
 				winrt::com_ptr<ID3D11Texture2D> texture;
@@ -885,7 +885,15 @@ namespace ShadowCasterManager
 		return true;
 	}
 
-	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete)
+	int32_t GetSampledCasterFrame(int32_t poolSlot)
+	{
+		if (!s_atlas.ready || poolSlot < 0 || static_cast<size_t>(poolSlot) >= s_atlas.slots.size())
+			return -1;
+		const auto& slot = s_atlas.slots[poolSlot];
+		return slot.tile.valid && slot.valid ? slot.casterFrame : -1;
+	}
+
+	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete, int32_t a_casterFrame)
 	{
 		if (!s_atlas.ready || poolSlot < 0 || static_cast<size_t>(poolSlot) >= s_atlas.slots.size())
 			return;
@@ -900,6 +908,7 @@ namespace ShadowCasterManager
 			slot.pending = {};
 		}
 		if (slot.tile.valid) {
+			slot.casterFrame = SampledCasterFrameAfterDraw(slot.casterFrame, a_casterFrame, slot.pending.valid, slot.valid);
 			if (a_swapComplete)
 				slot.staticCompositePending = false;
 			// Refresh the bake snapshot only when this mark actually rewrote the
@@ -1030,6 +1039,13 @@ namespace ShadowCasterManager
 				return static_cast<int32_t>(i);
 		}
 		return -1;
+	}
+
+	bool HasSampledShadowForOwner(const void* a_owner)
+	{
+		return s_atlas.ready && a_owner && std::ranges::any_of(s_atlas.slots, [a_owner](const SlotTile& slot) {
+			return slot.owner == a_owner && slot.tile.valid && slot.valid;
+		});
 	}
 
 	bool GetSlotTileTexels(int32_t poolSlot, AtlasTileTexels& out)
@@ -1181,19 +1197,15 @@ namespace ShadowCasterManager
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 	}
 
-	bool WarpStaticTileToLive(int32_t poolSlot, const float* invBake, const float* liveProj, float bakeRadius, float liveRadius, uint32_t isOmni)
+	bool PrepareStaticWarp(int32_t poolSlot)
 	{
 		AtlasTileTexels t{};
-		if (!StaticAtlasReady() || !GetSlotTileTexels(poolSlot, t) || bakeRadius <= 0.0f || liveRadius <= 0.0f)
-			return false;
 		auto* device = globals::d3d::device;
-		auto* context = globals::d3d::context;
-		if (!device || !context)
+		if (!device || !StaticAtlasReady() || !GetSlotTileTexels(poolSlot, t))
 			return false;
 		constexpr auto shaderPath = L"Data\\Shaders\\LightLimitFix\\ShadowDepthWarp.hlsl";
-		auto* cs = s_atlas.warpCS.Get(shaderPath, { { "CSHADER", "" } }, "cs_5_0", "main", "SCM::ShadowDepthWarp CS");
-		auto* ps = s_atlas.warpResolvePS.Get(shaderPath, { { "PSHADER", "" } }, "ps_5_0", "main", "SCM::ShadowDepthWarp Resolve PS");
-		if (!cs || !ps)
+		if (!s_atlas.warpCS.Get(shaderPath, {}, "cs_5_0", "main", "SCM::ShadowDepthWarp CS") ||
+			!s_atlas.warpResolvePS.Get(shaderPath, { { "PSHADER", "" } }, "ps_5_0", "main", "SCM::ShadowDepthWarp Resolve PS"))
 			return false;
 
 		auto& scratch = s_atlas.warpScratch[t.size];
@@ -1224,12 +1236,16 @@ namespace ShadowCasterManager
 				return false;
 			Util::SetResourceName(s_atlas.warpParams.get(), "SCM::ShadowDepthWarp Params");
 		}
-		if (!s_atlas.warpResolveParams) {
-			bd.ByteWidth = 16;
-			if (FAILED(device->CreateBuffer(&bd, nullptr, s_atlas.warpResolveParams.put())))
-				return false;
-			Util::SetResourceName(s_atlas.warpResolveParams.get(), "SCM::ShadowDepthWarp Resolve Params");
-		}
+		return true;
+	}
+
+	bool WarpStaticTileToLive(int32_t poolSlot, const float* invBake, const float* liveProj, float bakeRadius, float liveRadius, uint32_t isOmni)
+	{
+		AtlasTileTexels t{};
+		auto* context = globals::d3d::context;
+		if (!context || bakeRadius <= 0.0f || liveRadius <= 0.0f || !PrepareStaticWarp(poolSlot) || !GetSlotTileTexels(poolSlot, t))
+			return false;
+		auto& scratch = s_atlas.warpScratch[t.size];
 
 		CS_GPU_PASS("SCM::Render::StaticWarp");
 		const UINT clearValue[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
@@ -1257,7 +1273,7 @@ namespace ShadowCasterManager
 		auto* scratchUav = scratch.uav.get();
 		Util::FullscreenPassScope savedState(context);
 		context->OMSetRenderTargets(0, nullptr, s_atlas.dsv.get());
-		context->CSSetShader(cs, nullptr, 0);
+		context->CSSetShader(s_atlas.warpCS.get(), nullptr, 0);
 		context->CSSetConstantBuffers(0, 1, &paramsBuffer);
 		context->CSSetShaderResources(0, 1, &staticSrv);
 		context->CSSetUnorderedAccessViews(0, 1, &scratchUav, nullptr);
@@ -1271,8 +1287,6 @@ namespace ShadowCasterManager
 		context->CSSetConstantBuffers(0, 1, &nullCb);
 		context->CSSetShader(nullptr, nullptr, 0);
 
-		const uint32_t resolve[4] = { t.x, t.y, t.size, 0 };
-		context->UpdateSubresource(s_atlas.warpResolveParams.get(), 0, nullptr, resolve, 0, 0);
 		context->OMSetDepthStencilState(s_atlas.copyDepthState.get(), 0);
 		context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
 		context->RSSetState(s_atlas.copyRasterizerState.get());
@@ -1285,14 +1299,11 @@ namespace ShadowCasterManager
 		context->HSSetShader(nullptr, nullptr, 0);
 		context->DSSetShader(nullptr, nullptr, 0);
 		context->GSSetShader(nullptr, nullptr, 0);
-		context->PSSetShader(ps, nullptr, 0);
-		auto* resolveBuffer = s_atlas.warpResolveParams.get();
-		context->PSSetConstantBuffers(0, 1, &resolveBuffer);
-		auto* warpedSrv = scratch.srv.get();
-		context->PSSetShaderResources(0, 1, &warpedSrv);
+		context->PSSetShader(s_atlas.warpResolvePS.get(), nullptr, 0);
+		context->PSSetConstantBuffers(0, 1, &paramsBuffer);
+		ID3D11ShaderResourceView* resolveSrvs[]{ scratch.srv.get(), staticSrv };
+		context->PSSetShaderResources(0, std::size(resolveSrvs), resolveSrvs);
 		context->Draw(3, 0);
-		ID3D11ShaderResourceView* nullPsSrv = nullptr;
-		context->PSSetShaderResources(0, 1, &nullPsSrv);
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 		return true;
 	}

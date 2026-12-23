@@ -1,6 +1,7 @@
 #ifndef LIGHTING_COMMON_HLSLI
 #define LIGHTING_COMMON_HLSLI
 
+#include "Common/LightDisk.hlsli"
 #include "Common/Math.hlsli"
 
 #if defined(SKIN) && defined(CS_SKIN) && !defined(TRUE_PBR)
@@ -21,7 +22,9 @@ struct DirectContext
 	float3 lightColor;
 	float detailedShadow;
 	float softShadow;
+	float2 lightDisk;
 #if defined(TRUE_PBR)
+	float frontTransmissionVisibility;
 	float backTransmissionVisibility;
 	float3 coatWorldNormal;
 	float3 coatViewDir;
@@ -75,6 +78,12 @@ namespace Glints
 struct MaterialProperties
 {
 	float3 BaseColor;
+#ifdef SSPP_ACTOR_COATINGS
+	float ActorCoatingCoverage;
+#endif
+#if defined(TRUE_PBR) || defined(CS_SKIN_SHADING)
+	float3 DirectSpecularEnergyCompensation;
+#endif
 #if !defined(TRUE_PBR)
 	float Shininess;
 	float Glossiness;
@@ -138,10 +147,10 @@ namespace Foliage
 }
 
 // Cheap view-dependent foliage transmission shared by PBR and vanilla foliage paths.
-float GetFoliageTransmission(float NdotL, float VdotL)
+float GetFoliageTransmission(float NdotL, float VdotL, float2 disk = float2(0.0, 1.0))
 {
 	const float wrapDenominator = (1.0f + Foliage::Constants::Wrap) * (1.0f + Foliage::Constants::Wrap);
-	float wrappedBacklight = saturate((-NdotL + Foliage::Constants::Wrap) / wrapDenominator);
+	float wrappedBacklight = LightDisk::WrappedCosine(-NdotL, Foliage::Constants::Wrap, 1.0f / wrapDenominator, disk);
 
 	float forwardScatter = saturate(-VdotL);
 	const float scatterAlpha2 = Foliage::Constants::ScatterRoughness * Foliage::Constants::ScatterRoughness;

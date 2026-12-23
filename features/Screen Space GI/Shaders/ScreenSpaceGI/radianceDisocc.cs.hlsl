@@ -2,6 +2,9 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/PreExposure.hlsli"
+#include "Common/ReverseZ.hlsli"
+#include "Common/TemporalReproject.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
 
@@ -18,6 +21,7 @@ Texture2D<half> srcPrevAo : register(t6);              // maybe half-res
 Texture2D<half4> srcPrevIlY : register(t7);         // maybe half-res
 Texture2D<half2> srcPrevIlCoCg : register(t8);      // maybe half-res
 Texture2D<half4> srcPrevGISpecular : register(t9);  // maybe half-res
+Texture2D<float> srcNDCDepth : register(t10);
 #endif
 
 #ifdef GI
@@ -81,6 +85,40 @@ void readHistory(
 	}
 };
 
+#ifdef GI
+bool IsSurfaceDepth(float depth)
+{
+	return FrameBuffer::IsNearerDepth(depth, FrameBuffer::FarPlaneDepth());
+}
+
+/** @brief Scene radiance with sky pixels excluded, so the physical sky sun disc cannot leak into GI through mip filtering. */
+half3 LoadSurfaceRadiance(uint2 pixCoord, float2 texCoord)
+{
+#	if defined(HALF_RES) || defined(QUARTER_RES)
+	// texCoord sits on a full-res texel corner, so the gather footprint matches the bilinear one.
+	const float4 depths = srcNDCDepth.GatherRed(samplerPointClamp, texCoord);
+	const float4 surfaceMask = float4(IsSurfaceDepth(depths.x), IsSurfaceDepth(depths.y), IsSurfaceDepth(depths.z), IsSurfaceDepth(depths.w));
+	const float surfaceCount = dot(surfaceMask, 1.0.xxxx);
+	half3 radiance;
+	[branch] if (surfaceCount == 4)
+	{
+		radiance = srcDiffuse.SampleLevel(samplerLinearClamp, texCoord, 0).rgb;
+	}
+	else
+	{
+		const float4 weights = surfaceMask / max(surfaceCount, 1);
+		radiance = half3(
+			dot(srcDiffuse.GatherRed(samplerPointClamp, texCoord), weights),
+			dot(srcDiffuse.GatherGreen(samplerPointClamp, texCoord), weights),
+			dot(srcDiffuse.GatherBlue(samplerPointClamp, texCoord), weights));
+	}
+	return radiance;
+#	else
+	return IsSurfaceDepth(srcNDCDepth[pixCoord]) ? srcDiffuse[pixCoord].rgb : 0;
+#	endif
+}
+#endif
+
 [numthreads(8, 8, 1)] void main(const uint2 pixCoord : SV_DispatchThreadID) {
 	const float2 frameScale = FrameDim * RcpTexDim;
 
@@ -117,11 +155,20 @@ void readHistory(
 	}
 
 #ifdef REPROJECTION
+	float2 staticPrevScreenPos = screen_pos;
 	if ((curr_depth <= DepthFadeRange.y) && !(any(prev_screen_pos < 0) || any(prev_screen_pos > 1))) {
 		// float3 curr_normal = GBuffer::DecodeNormal(srcCurrNormal[pixCoord]);
 		// curr_normal = ViewToWorldVector(curr_normal, FrameBuffer::CameraViewInverse[eyeIndex]);
 		float3 curr_pos = ScreenToViewPosition(screen_pos, curr_depth, eyeIndex);
-		curr_pos = ViewToWorldPosition(curr_pos, FrameBuffer::CameraViewInverse[eyeIndex]) + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		curr_pos = ViewToWorldPosition(curr_pos, FrameBuffer::CameraViewInverse[eyeIndex]);
+#	ifdef TEMPORAL_DENOISER
+		// Camera turns move stationary surfaces on screen without invalidating their reprojected lighting.
+		bool valid;
+		float2 cameraPrevUV = Temporal::PreviousFrameUV(curr_pos, eyeIndex, valid);
+		if (valid)
+			staticPrevScreenPos = cameraPrevUV;
+#	endif
+		curr_pos += FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 
 		float2 prev_px_coord = prev_uv * OUT_FRAME_DIM;
 		int2 prev_px_lu = floor(prev_px_coord - 0.5);
@@ -157,7 +204,8 @@ void readHistory(
 
 	half3 radiance = 0;
 #ifdef GI
-	float3 sourceRadiance = FULLRES_LOAD(srcDiffuse, pixCoord, uv * frameScale, samplerLinearClamp).rgb;
+	// Keep GI radiance and temporal history independent of scene pre-exposure.
+	float3 sourceRadiance = PreExposure::Decode(LoadSurfaceRadiance(pixCoord, uv * frameScale));
 	radiance = ENABLE_LL ? Color::SceneGammaToLinear(sourceRadiance) * GIStrength : Color::RadianceToLinear(sourceRadiance * GIStrength);
 	radiance = filterNaN(radiance);
 	radiance = filterInf(radiance);
@@ -172,11 +220,14 @@ void readHistory(
 	if (wsum < 1e-2)
 		prevAccum = prevAccum * 0.5;
 
-	// Reduce max accumulation proportionally to motion vector length.
-	// Fast camera/head movement means history is less trustworthy.
-	float2 motionVec = prev_screen_pos - screen_pos;
-	float motionLen = length(motionVec);
-	float motionMaxAccum = lerp(MaxAccumFrames, max(MaxAccumFrames * 0.25, 4), saturate(motionLen * 20));
+	// Lag ~ speed x history: cap it at ~16 px of motion at 2160 lines.
+#	ifdef VR
+	const float eyeAspect = 0.5 * FrameDim.x * RcpFrameDim.y;
+#	else
+	const float eyeAspect = FrameDim.x * RcpFrameDim.y;
+#	endif
+	float2 motionVec = (prev_screen_pos - staticPrevScreenPos) * float2(eyeAspect, 1);
+	float motionMaxAccum = min(max((16.0 / 2160.0) / max(length(motionVec), 1e-6), 2.0), MaxAccumFrames);
 
 	accum_frames = max(1, min(prevAccum + 1, motionMaxAccum));
 	outAccumFrames[pixCoord] = accum_frames / 255.0;

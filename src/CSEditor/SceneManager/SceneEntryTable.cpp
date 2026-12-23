@@ -1530,13 +1530,13 @@ namespace
 	{
 		Context context;
 		std::string feature;
-		std::uint64_t scopeRevision = 0;
 		int lastFrame = -1;
 		ViewState view;
 		std::vector<std::pair<Entry, json>> edits;
 		std::map<Manager::SettingIdentity, json> userEdits;
 	};
 	FeaturePresetDraft featurePresetDraft;
+	std::map<std::pair<std::string, Context>, FeaturePresetDraft> parkedPresetDrafts;
 	ViewState pagePresetView;
 	std::vector<std::pair<Entry, json>> pagePresetEdits;
 	ImGuiID pagePresetHost = 0;
@@ -1574,7 +1574,7 @@ namespace
 			json::json_pointer pointer;
 			for (const auto& part : entry.settingPath)
 				pointer /= part;
-			pointer /= entry.settingKey;
+			pointer /= entry.sourceSettingKey.empty() ? entry.settingKey : entry.sourceSettingKey;
 			for (const auto& pack : catalog.GetPacks()) {
 				if (!catalog.IsScenePackEnabled(pack.id))
 					continue;
@@ -1592,11 +1592,18 @@ namespace
 				});
 				if (file == packFiles.end())
 					continue;
-				if (!file->document || !file->document->contains(pointer) || (!entry.deleted && !Manager::AppliedValuesEqual(PresetContent::EditableValue(*file, pointer.to_string()), entry.value))) {
+				if (!file->document || !file->document->contains(pointer))
+					return std::nullopt;
+				if (!entry.sourceFeature.empty() && PresetContent::FeatureName(*file) != entry.sourceFeature)
+					return std::nullopt;
+				const auto path = pointer.to_string();
+				const auto target = PresetContent::IsSplitAlias(entry.sourceFeature, entry.sourceSettingKey) ? entry.settingKey : std::string{};
+				const auto& expected = PresetContent::SceneValue(*file->document, path, target, file->document->at(pointer));
+				if ((!target.empty() && expected.is_null()) || (!entry.deleted && !Manager::AppliedValuesEqual(target.empty() ? PresetContent::EditableValue(*file, path) : expected, entry.value))) {
 					logger::warn("[SceneSettings] Preset value changed on disk: {} {}", Util::PathToUtf8(entry.sourcePath), pointer.to_string());
 					return std::nullopt;
 				}
-				return PresetContent::SettingEdit{ pack.id, file->relative, pointer.to_string(), file->document->at(pointer), value };
+				return PresetContent::SettingEdit{ pack.id, file->relative, path, expected, value, target };
 			}
 			logger::warn("[SceneSettings] No preset owns {}", Util::PathToUtf8(entry.sourcePath));
 			return std::nullopt;
@@ -1615,15 +1622,18 @@ namespace
 				const auto file = std::ranges::find_if(packFiles, [&](const PresetContent::File& candidate) {
 					return candidate.document && PresetContent::IsSceneFile(candidate.relative) &&
 					       PresetContent::PathKey(candidate.relative.parent_path()) == contextPath &&
-					       PresetContent::SceneFeatureName(candidate.relative, *candidate.document) == entry.featureShortName &&
+					       PresetContent::SceneFeatureName(candidate.relative, *candidate.document) == (entry.sourceFeature.empty() ? entry.featureShortName : entry.sourceFeature) &&
 					       candidate.document->contains(setting);
 				});
 				if (file == packFiles.end())
 					continue;
 				const bool deleted = file->document->contains(deletion) && file->document->at(deletion) == true;
+				const auto& expected = PresetContent::SceneValue(*file->document, original.path, original.targetKey, file->document->at(setting));
+				if (!original.targetKey.empty() && expected.is_null())
+					continue;
 				if (deleted == entry.deleted && (deleted || Manager::AppliedValuesEqual(
-																PresetContent::EditableValue(*file, original.path), entry.value)))
-					matches.push_back({ pack.id, file->relative, original.path, file->document->at(setting), original.value });
+																original.targetKey.empty() ? PresetContent::EditableValue(*file, original.path) : expected, entry.value)))
+					matches.push_back({ pack.id, file->relative, original.path, expected, original.value, original.targetKey });
 			}
 			return matches;
 		}
@@ -1742,9 +1752,10 @@ namespace
 	{
 		PresetEntryFiles files;
 		std::map<std::string, std::vector<PresetContent::SettingEdit>> choices;
-		std::set<std::tuple<std::string, std::filesystem::path, std::string>> added;
+		std::set<std::tuple<std::string, std::filesystem::path, std::string, std::string>> added;
 		const auto add = [&](PresetContent::SettingEdit target) {
-			if (added.emplace(target.packId, target.relative, target.path).second)
+			target.remove = true;
+			if (added.emplace(target.packId, target.relative, target.path, target.targetKey).second)
 				choices[target.packId].push_back(std::move(target));
 		};
 		for (const auto* selected : entries) {
@@ -1800,10 +1811,7 @@ namespace
 				apply = Util::Button(T("feature.scene_manager.action.delete", "Delete"));
 			}
 			if (apply && selected) {
-				PresetContent::Selection paths;
-				for (const auto& edit : selected->edits)
-					paths[edit.relative].push_back(edit.path);
-				state.presetEditFailed = !catalog.DeletePackSettings(selected->id, paths);
+				state.presetEditFailed = catalog.EditPackSettings(selected->edits) != PresetContent::SettingEditResult::Changed;
 				if (!state.presetEditFailed)
 					ImGui::CloseCurrentPopup();
 			}
@@ -2342,17 +2350,18 @@ void SceneEntryTable::FinishPagePresetFrame()
 		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));
 }
 
-void SceneEntryTable::BeginFeaturePresetFrame(const Context& context, std::string_view feature, std::uint64_t scopeRevision)
+void SceneEntryTable::BeginFeaturePresetFrame(const Context& context, const std::string& feature)
 {
 	auto& draft = featurePresetDraft;
-	const int frame = ImGui::GetFrameCount();
-	if (draft.context != context || draft.feature != feature || draft.scopeRevision != scopeRevision || draft.lastFrame + 1 < frame) {
-		draft = {};
+	if (draft.context != context || draft.feature != feature) {
+		if (!draft.edits.empty() || !draft.userEdits.empty() || draft.view.choosePreset.IsActive() || draft.view.confirmPresetSave.IsOpen())
+			parkedPresetDrafts.insert_or_assign(std::pair{ draft.feature, draft.context }, std::move(draft));
+		auto retained = parkedPresetDrafts.extract({ feature, context });
+		draft = retained.empty() ? FeaturePresetDraft{} : std::move(retained.mapped());
 		draft.context = context;
 		draft.feature = feature;
-		draft.scopeRevision = scopeRevision;
 	}
-	draft.lastFrame = frame;
+	draft.lastFrame = ImGui::GetFrameCount();
 }
 
 const nlohmann::json* SceneEntryTable::GetFeaturePresetDraft(const Entry& entry)
@@ -2632,8 +2641,6 @@ void SceneEntryTable::EndPresetEditingIfHidden()
 	}
 	if (presetEditContext && lastPresetTableFrame != ImGui::GetFrameCount())
 		EndPresetEditing();
-	if (featurePresetDraft.lastFrame >= 0 && featurePresetDraft.lastFrame != ImGui::GetFrameCount())
-		featurePresetDraft = {};
 }
 
 bool SceneEntryTable::HasActiveDialog()

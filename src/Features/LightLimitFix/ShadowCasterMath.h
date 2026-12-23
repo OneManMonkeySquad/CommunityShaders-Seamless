@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -16,6 +17,35 @@ namespace ShadowCasterManager
 	using Util::HashCombine;
 	using Util::HashCombineFloat;
 	using Util::QuantizeFloat;
+
+	inline constexpr int32_t kUndrawnShadowFrame = -1;
+	inline constexpr int32_t kPendingCasterRefreshFrame = -2;
+
+	/// A staged draw or a static bake over existing content leaves the sampled player pose untouched.
+	inline constexpr int32_t SampledCasterFrameAfterDraw(int32_t previous, int32_t drawn, bool staged, bool hadContent) noexcept
+	{
+		return staged || (drawn < 0 && hadContent) ? previous : drawn;
+	}
+
+	/// Keeps previously drawn lights eligible while their shadow content is invalid.
+	inline constexpr int32_t FrameAfterCasterRefresh(int32_t lastDrawnFrame) noexcept
+	{
+		return lastDrawnFrame >= 0 ? kPendingCasterRefreshFrame : lastDrawnFrame;
+	}
+
+	/// Tests whether the new-light policy defers this shadow draw.
+	inline constexpr bool DeferNewShadowLight(int32_t lastDrawnFrame, bool allowNewLight, bool playerProtected) noexcept
+	{
+		return !playerProtected && !allowNewLight && lastDrawnFrame == kUndrawnShadowFrame;
+	}
+
+	/// True when a split light owing a moving body a fresh pose puts its rebake off: a fitting seed serves until a static change is
+	/// confirmed, or a body that never stops would keep a removed object's shadow. With no seed only the player's light waits,
+	/// rendering full meanwhile, since a bake frame keeps the tile's last pose.
+	inline constexpr bool DefersBakeForPose(bool a_owesPose, bool a_owesPlayerPose, bool a_seedFits, bool a_staticChangeConfirmed) noexcept
+	{
+		return a_seedFits ? a_owesPose && !a_staticChangeConfirmed : a_owesPlayerPose;
+	}
 
 	/// Shadow strength of a slot: the fade-in ramp from a_fadeStart (a_fadeIn seconds) capped by the fade-out ramp from
 	/// a_releaseStart (a_fadeOut seconds); a negative start means no ramp.
@@ -166,6 +196,26 @@ namespace ShadowCasterManager
 	/// Share of the live fade a light's score fade takes each frame: a flicker averages out over about twenty frames.
 	inline constexpr float kScoreFadeSmoothing = 0.05f;
 
+	/// True when a heading in radians has turned more than a_threshold from a_reference, the short way round the circle.
+	inline bool HeadingTurnedPast(float a_heading, float a_reference, float a_threshold) noexcept
+	{
+		constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
+		const float apart = std::fmod(std::abs(a_heading - a_reference), kTwoPi);
+		return std::min(apart, kTwoPi - apart) > a_threshold;
+	}
+
+	/// True when any point moved more than a_units from its reference, or the two lists differ in length.
+	template <class Points>
+	inline bool AnyPointMovedPast(const Points& a_points, const Points& a_reference, float a_units) noexcept
+	{
+		if (std::size(a_points) != std::size(a_reference))
+			return true;
+		for (size_t i = 0; i < std::size(a_points); ++i)
+			if (a_points[i].GetSquaredDistance(a_reference[i]) > a_units * a_units)
+				return true;
+		return false;
+	}
+
 	/// Fade at or below which a light counts as out, so its score follows the live fade at once going out and coming back on.
 	inline constexpr float kScoreFadeOutFloor = 0.05f;
 
@@ -179,12 +229,6 @@ namespace ShadowCasterManager
 	inline bool HeldLightYields(bool a_ownInView, bool a_playerProtected, bool a_hidden) noexcept
 	{
 		return !a_ownInView && !a_playerProtected && !a_hidden;
-	}
-
-	/// How many lights reaching the player keep their protection: half the shadow light count, at least one.
-	inline int PlayerProtectionCap(int a_shadowLightCount) noexcept
-	{
-		return std::max(1, a_shadowLightCount / 2);
 	}
 
 	// Casters reaching the equatorial plane keep the engine's hemisphere choice;
@@ -230,6 +274,17 @@ namespace ShadowCasterManager
 		return a_motion.stagedEpoch < a_epoch ? std::max(a_motion.until, a_motion.staged) : a_motion.until;
 	}
 
+	/// An object's motion key: its address with its form ID, since a freed reference's address or created form ID can be reused.
+	using OwnerMotionKey = std::pair<const void*, std::uint32_t>;
+
+	/// Epoch until which some part of an owner's object is still moving, or kNotMoving; a null owner never is.
+	template <class MotionMap>
+	int OwnerMotionUntil(const MotionMap& a_motions, const void* a_owner, std::uint32_t a_ownerId, int a_epoch)
+	{
+		const auto it = a_owner ? a_motions.find(OwnerMotionKey{ a_owner, a_ownerId }) : a_motions.end();
+		return it != a_motions.end() ? MovingUntil(it->second, a_epoch) : kNotMoving;
+	}
+
 	inline void NoteObjectMove(ObjectMotion& a_motion, int a_epoch, int a_partWindow) noexcept
 	{
 		if (a_motion.stagedEpoch < a_epoch) {
@@ -240,6 +295,13 @@ namespace ShadowCasterManager
 		a_motion.stagedEpoch = a_epoch;
 	}
 
+	/// Notes a move of an owner's object for every part of it to read through OwnerMotionUntil.
+	template <class MotionMap>
+	void NoteOwnerMove(MotionMap& a_motions, const void* a_owner, std::uint32_t a_ownerId, int a_epoch, int a_partWindow)
+	{
+		NoteObjectMove(a_motions.try_emplace(OwnerMotionKey{ a_owner, a_ownerId }).first->second, a_epoch, a_partWindow);
+	}
+
 	/// Farthest a flicker or pulse movement puts a light from its parent node, per unit of the Light record's movement amplitude.
 	inline constexpr float kFlickerReachPerAmplitude = 1.125f;
 
@@ -248,6 +310,23 @@ namespace ShadowCasterManager
 	{
 		const float reach = a_amplitude * kFlickerReachPerAmplitude;
 		return a_amplitude > 0.0f && a_x * a_x + a_y * a_y + a_z * a_z <= reach * reach;
+	}
+
+	/// True when a split shadow's bake is still close enough: the light's rest spot to the bake's while judged at rest, else the
+	/// live shadow origin to the pose the bake was drawn from.
+	template <class Point>
+	inline bool SplitBakeWithin(bool a_atRest, const Point& a_live, const Point& a_rest, const Point& a_bakePos, const Point& a_bakeRest,
+		float a_toleranceSq) noexcept
+	{
+		return (a_atRest ? a_rest.GetSquaredDistance(a_bakeRest) : a_live.GetSquaredDistance(a_bakePos)) <= a_toleranceSq;
+	}
+
+	/// Screen pixels a cached shadow's edge moves when its flame drifts by a_drift: an edge on a receiver moves by the drift x
+	/// (receiver - occluder) / occluder, taken with the receiver at the light's radius and the occluder at a_nearOccluder.
+	inline float WarpEdgeShiftPx(float a_drift, float a_radius, float a_nearOccluder, float a_focalPx, float a_eyeDistance) noexcept
+	{
+		const float leverage = std::max(1.0f, (a_radius - a_nearOccluder) / a_nearOccluder);
+		return a_drift * leverage * a_focalPx / a_eyeDistance;
 	}
 
 	/// Share of its brightest radius a flicker or pulse can take from an inverse-square light, whose radius follows the square
@@ -275,6 +354,55 @@ namespace ShadowCasterManager
 		return std::max(a_floor, std::min(a_band / (1.0f - a_band), kMaxFlickerRadiusTolerance));
 	}
 
+	/// Smallest reach from its rest spot a flickering light's cached bake serves; unlimited for a light that does not flicker.
+	inline float SteadyBakeReach(float a_bakeRadius, float a_band, float a_movementAmplitude, float a_toleranceFloor) noexcept
+	{
+		if (a_band <= 0.0f && a_movementAmplitude <= 0.0f)
+			return std::numeric_limits<float>::max();
+		const float dimmest = a_band > 0.0f ? a_bakeRadius * (1.0f - FlickerRadiusTolerance(a_band, a_toleranceFloor)) : a_bakeRadius;
+		return dimmest - a_movementAmplitude * kFlickerReachPerAmplitude;
+	}
+
+	/// A sphere in world space: a caster's bound, or the reach of a light where it stands.
+	template <class Point>
+	struct Sphere
+	{
+		Point center{};
+		float radius = 0.0f;
+
+		bool Meets(const Sphere& a_other) const noexcept
+		{
+			return center.GetDistance(a_other.center) <= radius + a_other.radius;
+		}
+	};
+
+	/// A still caster only some moments of a flickering light reach, and its hash.
+	template <class Point>
+	struct RimCaster
+	{
+		Sphere<Point> bound;
+		uint64_t hash;
+	};
+
+	/// Summed hash of the rim casters both the bake's and the live reach meet, so a baked and a live rim of the same casters
+	/// match at any flicker.
+	template <class Point>
+	inline uint64_t SharedRimHash(const std::vector<RimCaster<Point>>& a_rim, const Sphere<Point>& a_bake, const Sphere<Point>& a_live) noexcept
+	{
+		uint64_t sum = 0;
+		for (const auto& caster : a_rim)
+			if (caster.bound.Meets(a_bake) && caster.bound.Meets(a_live))
+				sum += caster.hash;
+		return sum;
+	}
+
+	/// True when the live reach misses a baked rim caster, so this redraw cannot tell whether it is still there.
+	template <class Point>
+	inline bool RimPastReach(const std::vector<RimCaster<Point>>& a_bakedRim, const Sphere<Point>& a_live) noexcept
+	{
+		return std::ranges::any_of(a_bakedRim, [&a_live](const auto& caster) { return !caster.bound.Meets(a_live); });
+	}
+
 	// The tile class ladder, shared by the coverage classifier below and the
 	// atlas allocator's order mapping (the floor class == one allocator cell).
 	inline constexpr float kTileScaleFull = 1.0f;
@@ -283,6 +411,14 @@ namespace ShadowCasterManager
 	inline constexpr float kTileScaleEighth = 0.125f;
 	inline constexpr float kTileScaleSixteenth = 0.0625f;
 	inline constexpr float kTileScaleFloor = kTileScaleSixteenth;
+
+	inline constexpr float kShadowDepthBiasUnit = 0.00025f;
+
+	/// The sampler divides by tile scale; only the first bias unit compensates for larger texels.
+	inline constexpr float PointShadowBiasForUpload(float authoredBias, float tileScale) noexcept
+	{
+		return std::min(authoredBias, std::max(kShadowDepthBiasUnit, authoredBias * tileScale));
+	}
 
 	// Shadow texels per unit of projected light size. sizeProxy 1.0 (a light
 	// dominating the view, or sitting on the viewer) maps past the full
@@ -344,6 +480,21 @@ namespace ShadowCasterManager
 	inline constexpr int32_t SliceCappedLightCount(int32_t a_shadowLightCount, int32_t a_slices) noexcept
 	{
 		return std::min(a_shadowLightCount, std::max(a_slices - 1, 0));
+	}
+
+	/// World-to-light matrix (row vectors) of a light that has moved by the offset given since a_proj.
+	inline void MoveLightProjection(const float (&a_proj)[16], float a_x, float a_y, float a_z, float (&a_out)[16]) noexcept
+	{
+		std::copy(std::begin(a_proj), std::end(a_proj), std::begin(a_out));
+		for (int i = 0; i < 4; ++i)
+			a_out[12 + i] -= a_x * a_proj[i] + a_y * a_proj[4 + i] + a_z * a_proj[8 + i];
+	}
+
+	/// List a light added again goes into. The engine's pick follows IsShadowLight, which is false for a converted shadow light.
+	template <class List>
+	[[nodiscard]] constexpr List* ReaddedLightList(bool a_shadowType, List* a_enginePick, List* a_shadowLights) noexcept
+	{
+		return a_shadowType ? a_shadowLights : a_enginePick;
 	}
 
 	/// Rotation whose X column, a paraboloid shadow camera's view axis, is the direction given, kept upright; false under one unit.

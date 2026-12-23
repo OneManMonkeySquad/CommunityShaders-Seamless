@@ -1,6 +1,7 @@
 #include "ActorUtils.h"
 
 #include "Globals.h"
+#include "Utils/CapsuleFit.h"
 #include "Utils/StringUtils.h"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 namespace
 {
@@ -95,22 +97,30 @@ namespace Util
 {
 	// Actor query pattern adapted from po3 under MIT.
 	// https://github.com/powerof3/PapyrusExtenderSSE/blob/7a73b47bc87331bec4e16f5f42f2dbc98b66c3a7/include/Papyrus/Functions/Faction.h#L24C7-L46
-	void ForEachLoadedActor(const std::function<void(RE::Actor*)>& a_callback)
+	static void VisitLoadedActors(const auto& callback)
 	{
-		if (!a_callback)
+		if (!callback)
 			return;
-
+		const auto visit = [&](RE::Actor* actor) {
+			if constexpr (std::is_void_v<decltype(callback(actor))>) {
+				callback(actor);
+				return true;
+			} else
+				return callback(actor);
+		};
 		auto* player = globals::game::player;
-		if (player)
-			a_callback(player);
-
+		if (player && !visit(player))
+			return;
 		if (const auto* processLists = RE::ProcessLists::GetSingleton()) {
 			for (const auto& actorHandle : processLists->highActorHandles) {
-				if (const auto actor = actorHandle.get(); actor && actor.get() != player)
-					a_callback(actor.get());
+				if (const auto actor = actorHandle.get(); actor && actor.get() != player && !visit(actor.get()))
+					break;
 			}
 		}
 	}
+
+	void ForEachLoadedActor(const std::function<void(RE::Actor*)>& a_callback) { VisitLoadedActors(a_callback); }
+	void ForEachLoadedActorWhile(const std::function<bool(RE::Actor*)>& a_callback) { VisitLoadedActors(a_callback); }
 
 	BoundPoints GetActorBoundPoints(RE::Actor& a_actor, bool a_includeSkeleton, float a_jointMargin)
 	{
@@ -186,16 +196,21 @@ namespace Util
 		return false;
 	}
 
-	void ForEachGeometry(RE::NiAVObject* a_root, const std::function<void(RE::BSGeometry*)>& a_callback)
+	static void VisitGeometries(RE::NiAVObject* root, const auto& callback)
 	{
-		if (!a_root || !a_callback)
+		if (!root || !callback)
 			return;
-
-		RE::BSVisit::TraverseScenegraphGeometries(a_root, [&a_callback](RE::BSGeometry* a_geometry) {
-			a_callback(a_geometry);
-			return RE::BSVisit::BSVisitControl::kContinue;
+		RE::BSVisit::TraverseScenegraphGeometries(root, [&callback](RE::BSGeometry* geometry) {
+			if constexpr (std::is_void_v<decltype(callback(geometry))>) {
+				callback(geometry);
+				return RE::BSVisit::BSVisitControl::kContinue;
+			} else
+				return callback(geometry) ? RE::BSVisit::BSVisitControl::kContinue : RE::BSVisit::BSVisitControl::kStop;
 		});
 	}
+
+	void ForEachGeometry(RE::NiAVObject* a_root, const std::function<void(RE::BSGeometry*)>& a_callback) { VisitGeometries(a_root, a_callback); }
+	void ForEachGeometryWhile(RE::NiAVObject* a_root, const std::function<bool(RE::BSGeometry*)>& a_callback) { VisitGeometries(a_root, a_callback); }
 
 	RE::BSVisit::BSVisitControl TraverseCollision(RE::NiAVObject* a_root, const std::function<RE::BSVisit::BSVisitControl(RE::bhkNiCollisionObject*)>& a_func)
 	{
@@ -293,18 +308,16 @@ namespace Util
 		/** @brief A world-space capsule along the longest side of an axis-aligned box in the body's own frame, with the mean of the other two half sides as its radius. */
 		bool BoxCapsule(const float a_centre[3], const float a_half[3], const RE::hkTransform& a_transform, ShapeCollisionCapsule& a_capsule)
 		{
-			const int longest = a_half[0] >= a_half[1] && a_half[0] >= a_half[2] ? 0 : (a_half[1] >= a_half[2] ? 1 : 2);
-			const float radius = 0.5f * (a_half[(longest + 1) % 3] + a_half[(longest + 2) % 3]);
-			const float reach = std::max(a_half[longest] - radius, 0.0f);
+			const auto fit = Util::FitBoxCapsule(a_half, Util::BoxCapsuleRadius::kMeanOfOtherHalves);
 
 			const auto endpoint = [&](float a_sign) {
 				float local[4] = { a_centre[0], a_centre[1], a_centre[2], 0.0f };
-				local[longest] += a_sign * reach;
+				local[fit.axis] += a_sign * fit.reach;
 				return TransformHavokPoint(a_transform, RE::hkVector4{ local[0], local[1], local[2], 0.0f });
 			};
 			a_capsule.pointA = endpoint(-1.0f);
 			a_capsule.pointB = endpoint(1.0f);
-			a_capsule.radius = radius * RE::bhkWorld::GetWorldScaleInverse();
+			a_capsule.radius = fit.radius * RE::bhkWorld::GetWorldScaleInverse();
 			return IsCapsuleFinite(a_capsule);
 		}
 

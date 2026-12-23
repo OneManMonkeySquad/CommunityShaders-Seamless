@@ -390,9 +390,8 @@ void HomePageRenderer::RenderHomePage()
 				ImGui::TextWrapped("%s", T("menu.home.shader_failure_hint", "Some shaders failed to compile. Open Shaders & Cache for details and check the game log."));
 			RenderWrongRuntimeCacheSection();
 			RenderCacheMismatchSection();
-			if (constraints > 0)
-				IssuesPageRenderer::RenderConstraintsSection();
-			if (!needsAttention && constraints == 0)
+			const bool listedConstraints = IssuesPageRenderer::RenderConstraintsSection();
+			if (!needsAttention && !listedConstraints)
 				ImGui::TextWrapped("%s", T("menu.home.no_issues", "No issues detected"));
 			ImGui::EndPopup();
 		}
@@ -789,25 +788,20 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 	ImVec2 center = ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
 	ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
 	ImGui::SetNextWindowSizeConstraints(ImVec2(DIALOG_MIN_WIDTH * uiScale, 0), ImVec2(DIALOG_MAX_WIDTH * uiScale, FLT_MAX));
-	ImGui::SetNextWindowFocus();
-
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, DIALOG_CORNER_ROUNDING * uiScale);
+	// Keep the dialog on top, but not while a popup (the language combo) is open: focusing the parent closes it
+	if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+		ImGui::SetNextWindowFocus();
 
 	ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
 	                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
 	                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize;
 
 	if (!ImGui::Begin("##FirstTimeSetup", nullptr, flags)) {
-		ImGui::PopStyleVar();
 		ImGui::End();
 		return;
 	}
 
-	// Fullscreen fade on the dialog's draw list — covers all windows beneath at the dialog's z-position
-	auto* drawList = ImGui::GetWindowDrawList();
-	drawList->PushClipRectFullScreen();
-	drawList->AddRectFilled(ImVec2(0, 0), io.DisplaySize, ImGui::GetColorU32(IM_COL32(0, 0, 0, MODAL_OVERLAY_ALPHA)));
-	drawList->PopClipRect();
+	ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, ImGui::GetColorU32(IM_COL32(0, 0, 0, MODAL_OVERLAY_ALPHA)));
 
 	auto menu = Menu::GetSingleton();
 
@@ -852,22 +846,23 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 		ImGui::SetCursorPosX((windowWidth - width) * 0.5f);
 	};
 
-	// Version text - two lines, both centered (reduced spacing between lines)
-	const char* versionLine1 = T("menu.setup.new_install_line1", "This appears to be a new install, update, or");
-	const char* versionLine2 = T("menu.setup.new_install_line2", "reinstallation of {brand}.");
-
-	centerText(versionLine1);
-	ImGui::Text("%s", versionLine1);
-	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - DIALOG_LINE_TIGHTEN * uiScale);
-	centerText(versionLine2);
-	ImGui::Text("%s", versionLine2);
+	// Language first, so the rest of the dialog is read in the chosen language
+	ImGui::SetNextItemWidth(LANGUAGE_COMBO_WIDTH * uiScale);
+	centerWidth(LANGUAGE_COMBO_WIDTH * uiScale);
+	SettingsTabRenderer::RenderLanguageCombo("##SetupLanguage");
+	// An open combo owns the arrow keys, so a running hotkey capture would take the next one as the hotkey
+	if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+		menu->settingToggleKey = false;
 
 	ImGui::Spacing();
 
 	// Description - centered
-	const char* description = T("menu.setup.choose_hotkey", "Click the key below to choose a menu hotkey:");
-	centerText(description);
-	ImGui::Text("%s", description);
+	{
+		MenuFonts::ImFontGuard heading(MenuFonts::GetSectionHeadingFont());
+		const char* description = T("menu.setup.choose_hotkey", "Click the key below to choose a menu hotkey:");
+		centerText(description);
+		ImGui::Text("%s", description);
+	}
 
 	// Hotkey selection - clickable hotkey text
 	// Show current toggle key and allow user to change it by clicking on it
@@ -928,13 +923,13 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 
 	// Show hotkey capture message when in capture mode
 	if (isCapturing) {
-		const char* pressKeyText = T("menu.setup.press_any_key", "Press any key to set as toggle key...");
+		const char* pressKeyText = T("menu.setup.press_any_key", "Press a key to bind it or Esc to cancel.");
 		centerText(pressKeyText);
 		ImGui::TextDisabled("%s", pressKeyText);
 	}
 
 	// CS Editor hotkey status — updates live as user picks keys
-	{
+	if (!isCapturing) {
 		auto& csEditorKey = menu->GetSettings().CSEditorToggleKey;
 		if (csEditorKey.empty()) {
 			const char* warnText = T("menu.setup.cs_editor_unbound", "OS Editor hotkey unbound - chosen key uses Shift");
@@ -955,21 +950,24 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 	centerText(laterText);
 	ImGui::Text("%s", laterText);
 
-	ImGui::Spacing();
+	if (!isCapturing && !menu->GetSettings().ToggleKey.empty()) {
+		ImGui::Spacing();
 
-	// Help text with breathing animation
-	const std::string helpText = I18n::GetSingleton()->Format("menu.setup.press_hotkey_to_continue",
-		{ { "key", toggleKeyName } },
-		"Press {key} to continue");
+		// Help text with breathing animation
+		const std::string helpText = I18n::GetSingleton()->Format("menu.setup.press_hotkey_to_continue",
+			{ { "key", toggleKeyName } },
+			"Press Esc or {key} to continue");
 
-	ImGui::SetWindowFontScale(HELP_TEXT_SCALE);
-	centerText(helpText.c_str());
-	Util::DrawBreathingText(helpText.c_str(), themeSettings.StatusPalette.InfoColor);
+		const float availableWidth = windowWidth - 2.0f * ImGui::GetStyle().WindowPadding.x;
+		const float textWidth = ImGui::CalcTextSize(helpText.c_str()).x;
+		ImGui::SetWindowFontScale(std::min(HELP_TEXT_SCALE, availableWidth / std::max(textWidth, 1.0f)));
+		centerText(helpText.c_str());
+		Util::DrawBreathingText(helpText.c_str(), themeSettings.StatusPalette.InfoColor);
 
-	ImGui::SetWindowFontScale(1.0f);
+		ImGui::SetWindowFontScale(1.0f);
+	}
 
 	ImGui::End();
-	ImGui::PopStyleVar();
 }
 
 bool HomePageRenderer::ShouldShowFirstTimeSetup()
@@ -997,9 +995,13 @@ void HomePageRenderer::MarkFirstTimeSetupComplete()
 	// Ensure we are not capturing a hotkey when closing the dialog
 	menu->settingToggleKey = false;
 
-	// Saved at once so the welcome screen cannot return, with the hotkeys it sets
-	constexpr std::array<std::string_view, 3> setupSettings{ "/Menu/FirstTimeSetupCompleted", "/Menu/ToggleKey", "/Menu/CSEditorToggleKey" };
-	globals::state->SaveCoreSettings(setupSettings);
+	// Saved at once so the welcome screen cannot return, with the hotkeys and language it sets.
+	// Forced: the user confirmed each value here, even one equal to the loaded (e.g. auto-detected) value
+	constexpr std::array<std::string_view, 4> setupSettings{ "/Menu/FirstTimeSetupCompleted", "/Menu/ToggleKey", "/Menu/CSEditorToggleKey", "/General/Language" };
+	if (!globals::state->SaveCoreSettings(setupSettings, true)) {
+		logger::warn("First-time setup: could not save the setup settings; they stay unsaved until the next settings save");
+		globals::state->CheckCoreSettingsChanged();  // flags them as unsaved so a manual save retries
+	}
 
 	isFirstTimeSetupShown = true;
 }

@@ -3,6 +3,7 @@
 
 #include "Common/DampedSpring.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/WindConstants.hlsli"
 
 namespace GrassWindSpring
 {
@@ -44,6 +45,11 @@ namespace GrassWindSpring
 		float FlutterWaveScale;
 		float TransientResponseRadians;
 		float TransientFlutterHalfLife;
+		float AmbientRippleScale;
+		// Storm waves: weight 0-1 and irregularity 0-1, and the extra wave phase of the ambient wave.
+		float StormWave;
+		float StormVariation;
+		float StormPhase;
 	};
 
 	float EvaluateFlutterAmplitudeMultiplier(float windSpeed)

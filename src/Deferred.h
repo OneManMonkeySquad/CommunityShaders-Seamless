@@ -30,21 +30,16 @@ public:
 		float4x4 InvShadowProj[2];
 		float2 EndSplitDistances;
 		float2 StartSplitDistances;
-		// Focus shadow projection matrices, written by SCM each frame for the
-		// active FocusShadowActors (player + tracked NPCs, max 4). Each matrix
-		// projects world-space to the focus shadow's clip space; HLSL samples
-		// kSHADOWMAPS slice (4 + i) for matrix i to get the per-actor high-res
-		// shadow. FocusShadowCount in [0..4]; entries beyond it are ignored.
-		float4x4 FocusShadowProj[4];
-		uint FocusShadowCount;
+		float DistantEndSplit;
 		uint pad0[3];
+		float4x4 DistantShadowProj;
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
 	// Size guard catches silent layout drift between this and the HLSL mirror
 	// in ShadowSampling.hlsli; any size change here corrupts every uploaded
 	// directional shadow record so we want it to fail at compile time.
-	// 8 float4x4 (Shadow + Inv + Focus) + 2 float4 (splits + FocusCount/pad).
-	static_assert(sizeof(DirectionalShadowLightData) == 8 * sizeof(float4x4) + 2 * sizeof(float4),
+	// 5 float4x4 (Shadow + Inv + Distant) + 2 float4 (splits + distant split/pad).
+	static_assert(sizeof(DirectionalShadowLightData) == 5 * sizeof(float4x4) + 2 * sizeof(float4),
 		"DirectionalShadowLightData layout drifted from its HLSL mirrors in ShadowSampling.hlsli, "
 		"UpdateProbesCS.hlsl, and VolumetricFogLightScatteringCS.hlsl");
 	// The sizeof guard above only catches drift that changes total size, not field order --
@@ -156,6 +151,22 @@ public:
 	/** @brief Uploads one shadow light's parameters to t98 and its cascades to t99 (SeamlessSkyrim: also a portal pass's own sun). */
 	void UploadShadowLight(RE::BSShadowDirectionalLight* a_light, ID3D11ShaderResourceView* a_shadowMaps);
 
+	/** @brief Pixel shader slot of the directional shadow structured buffer written by CopyShadowLightData. */
+	static constexpr uint32_t kDirectionalShadowLightsSlot = 98;
+
+	/** @brief Binds the directional shadow structured buffer for a draw that runs with isolated context state. */
+	void BindDirectionalShadowLights(ID3D11DeviceContext* a_context) const
+	{
+		ID3D11ShaderResourceView* lights = directionalShadowLights ? directionalShadowLights->srv.get() : nullptr;
+		a_context->PSSetShaderResources(kDirectionalShadowLightsSlot, 1, &lights);
+	}
+
+	/** @brief Retains the engine's directional shadow array for later medium passes. */
+	void CaptureDirectionalShadowMap();
+
+	/** @brief Returns the directional shadow array only with current-frame cascade data; in a sunlit interior without a shadow mask pass, the cascade depth itself. */
+	ID3D11ShaderResourceView* GetDirectionalShadowMap() const;
+
 	ID3D11BlendState* deferredBlendStates[7][2][13][2];
 	ID3D11BlendState* forwardBlendStates[7][2][13][2];
 
@@ -168,6 +179,9 @@ public:
 
 	Util::LazyShader<ID3D11ComputeShader> mainCompositeCS;
 	Util::LazyShader<ID3D11ComputeShader> mainCompositeInteriorCS;
+	bool mainCompositeSsgiSpecular = false;
+	bool mainCompositeInteriorSsgiSpecular = false;
+	bool postWaterHookInstalled = false;
 	std::mutex compositeLock;  // SeamlessSkyrim: the composites may be compiled on a background thread
 
 	// Directional shadow structured buffer (t98): cascade splits and projections.
@@ -183,17 +197,35 @@ public:
 	ID3D11SamplerState* pointSampler = nullptr;
 
 private:
+	winrt::com_ptr<ID3D11ShaderResourceView> directionalShadowMap;
+	uint32_t directionalShadowMapFrame = UINT32_MAX;
+	uint32_t directionalShadowDataFrame = UINT32_MAX;
+
 	template <typename T>
-	void SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd);
+	void SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd, const RE::BSShadowDirectionalLight& sun);
 
 public:
 	struct Hooks
 	{
+		struct PostWater_SetCamera
+		{
+			static void thunk(void* graphicsState, RE::NiCamera* camera, uint32_t flags);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+		static void InstallPostWaterHook();
 		struct Main_RenderShadowMaps
 		{
 			static void thunk();
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
+
+		struct Main_RenderShadowmasks
+		{
+			static void thunk(bool a1);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		static void InstallDepthPrepassHook();
 
 		struct Main_RenderWorld
 		{
@@ -215,7 +247,7 @@ public:
 
 		struct BSCubeMapCamera_RenderCubemap
 		{
-			static void thunk(RE::NiAVObject* camera, int a2, bool a3, bool a4, bool a5);
+			static void thunk(RE::NiAVObject* camera, int faceMask, bool a3, bool clearScenes, bool a5);
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
@@ -240,6 +272,8 @@ public:
 		/** @brief Installs all deferred rendering hooks into the game's vtables and call sites. */
 		static void Install()
 		{
+			InstallPostWaterHook();
+			InstallDepthPrepassHook();
 			if (globals::game::isVR)
 				stl::write_vfunc<0x36, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
 			else

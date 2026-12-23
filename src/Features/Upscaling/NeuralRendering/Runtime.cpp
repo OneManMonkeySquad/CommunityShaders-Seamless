@@ -38,10 +38,11 @@ namespace NR
 		{
 			const auto path = directory / kRuntimeFileName;
 			std::error_code error;
+			const auto displayDirectory = Util::PathHelpers::ToUtf8(directory);
 			if (!std::filesystem::is_regular_file(path, error))
-				return ClassifyRuntime(false, std::optional<REL::Version>{}, {}, directory.string());
+				return ClassifyRuntime(false, std::optional<REL::Version>{}, {}, displayDirectory);
 			const auto digest = Util::FileDigest::Sha256FileHex(path);
-			return ClassifyRuntime(true, Util::GetDllVersion(path.wstring()), digest ? std::string_view(*digest) : std::string_view{}, directory.string());
+			return ClassifyRuntime(true, Util::GetDllVersion(path.wstring()), digest ? std::string_view(*digest) : std::string_view{}, displayDirectory);
 		}
 
 		template <class T>
@@ -194,13 +195,10 @@ namespace NR
 			writer.SetFloat("DLSSNR.LocalToneStrength", tuning.localToneStrength);
 			writer.SetFloat("DLSSNR.LocalStructureStrength", tuning.localStructureStrength);
 			writer.SetFloat("DLSSNR.SkinStructureStrength", tuning.skinStructureStrength);
-			// UIAlpha is the graded lane; ControlMask stays on the shipped null path so the two are
-			// never bound together, which can collapse the network contribution.
-			writer.SetResource("DLSSNR.ControlMask", nullptr);
-			if (protection.alpha) {
-				writer.SetResource("DLSSNR.UIAlpha", protection.alpha);
-				writer.SetResource("DLSSNR.Backbuffer", protection.backbuffer);
-			}
+			// The block outlives an evaluate, so a skipped write would leave the last mask bound.
+			writer.SetResource("DLSSNR.ControlMask", protection.controlMask);
+			writer.SetResource("DLSSNR.UIAlpha", nullptr);
+			writer.SetResource("DLSSNR.Backbuffer", nullptr);
 			writer.SetUInt("DLSSNR.UseAutoMask", tuning.useAutoMask ? 1u : 0u);
 		}
 
@@ -529,6 +527,13 @@ namespace NR
 			eye.feature.reset(handle);
 			if (NVSDK_NGX_FAILED(result) || !handle) {
 				logger::error("[NeuralRendering] Eye {} HDR-proxy creation failed: 0x{:08X}", eyeIndex, static_cast<uint32_t>(result));
+				if (result == NVSDK_NGX_Result_FAIL_OutOfDate) {
+					auto capability = ReadCapability(parameters);
+					capability.reportsDriver = capability.needsUpdatedDriver = true;
+					capability.hasMemory = false;
+					std::scoped_lock lock(state.capabilityMutex);
+					state.capability = capability;
+				}
 				return false;
 			}
 			const auto capability = ReadCapability(parameters);
@@ -552,17 +557,11 @@ namespace NR
 			writer.SetUInt(key, outputRegion.width);
 		for (auto key : { "DLSSNR.ColorSubrectHeight", "DLSSNR.OutputSubrectHeight" })
 			writer.SetUInt(key, outputRegion.height);
-		// The runtime restores a protected pixel from DLSSNR.Backbuffer, so the alpha and backbuffer
-		// subrects must both name the output subrect that alpha was built at, crop included.
-		if (protection.alpha) {
-			writer.SetUInt("DLSSNR.UIAlphaSubrectBaseX", outputRegion.baseX);
-			writer.SetUInt("DLSSNR.UIAlphaSubrectBaseY", outputRegion.baseY);
-			writer.SetUInt("DLSSNR.UIAlphaSubrectWidth", outputRegion.width);
-			writer.SetUInt("DLSSNR.UIAlphaSubrectHeight", outputRegion.height);
-			writer.SetUInt("DLSSNR.BackbufferSubrectBaseX", outputRegion.baseX);
-			writer.SetUInt("DLSSNR.BackbufferSubrectBaseY", outputRegion.baseY);
-			writer.SetUInt("DLSSNR.BackbufferSubrectWidth", outputRegion.width);
-			writer.SetUInt("DLSSNR.BackbufferSubrectHeight", outputRegion.height);
+		if (protection.controlMask) {
+			writer.SetUInt("DLSSNR.ControlMaskSubrectBaseX", outputRegion.baseX);
+			writer.SetUInt("DLSSNR.ControlMaskSubrectBaseY", outputRegion.baseY);
+			writer.SetUInt("DLSSNR.ControlMaskSubrectWidth", outputRegion.width);
+			writer.SetUInt("DLSSNR.ControlMaskSubrectHeight", outputRegion.height);
 		}
 		writer.SetUInt("DLSSNR.DepthSubrectBaseX", depthRegion.baseX);
 		writer.SetUInt("DLSSNR.DepthSubrectBaseY", depthRegion.baseY);

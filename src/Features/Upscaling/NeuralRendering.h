@@ -66,6 +66,8 @@ struct NeuralRendering
 		bool materialStrengthActive = false;
 		/** @brief Last processed frame's provider or compositor strengths, indexed by NeuralRenderingCategory id: None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal. */
 		std::array<float, NR::MaterialStrength::kCount> materialStrength{};
+		/** @brief Last processed frame's structure strengths, indexed by NeuralRenderingCategory id. */
+		std::array<float, NR::MaterialStrength::kCount> materialStructure{};
 		/** @brief Last processed frame's provider or compositor edge-softness radius, in pixels. */
 		uint32_t materialEdgeSoftness = 0;
 		/** @brief True while the eye-stagger is running: both eyes render and frame generation is idle. */
@@ -107,6 +109,8 @@ struct NeuralRendering
 	void SetupResources();
 	/** @brief Invalidates both temporal histories on loading or setting changes. */
 	void ResetHistory();
+	/** @brief Resets history after settings are replaced outside the panel, rebuilding the model if a creation value changed. */
+	void OnTuningReplaced(const NR::Tuning& previous, const NR::Tuning& current);
 	/** @brief Discards history when NR or the world is inactive, and mirrors the crop controls for the main thread. */
 	void Reset(bool enabled, bool pauseInCombat, bool regionOfInterest, uint32_t cropFit, bool cropGroup, bool allowUnverified, const std::string& runtimeVariant);
 	/**
@@ -221,6 +225,7 @@ private:
 	/** @brief Material-strength mirrors for the status snapshot, written on the render thread. */
 	std::atomic_bool materialStrengthActive = false, materialStrengthAvailable = true;
 	std::array<std::atomic<float>, NR::MaterialStrength::kCount> materialStrengthValues{};
+	std::array<std::atomic<float>, NR::MaterialStrength::kCount> materialStructureValues{};
 	std::atomic<uint32_t> materialEdgeSoftness = 0;
 	/** @brief The tracked actor's crop, written by the main thread and read by the rendering thread. */
 	Util::Region::StereoRegion region;
@@ -240,6 +245,8 @@ private:
 	mutable std::mutex regionMutex;
 	/** @brief Set by the settings button or DevBench; the main-thread hook starts the sweep on its next frame. */
 	std::atomic_bool calibrationRequested = false;
+	/** @brief Set by the render hook when a running sweep's crop cannot reach the model. */
+	std::atomic_bool calibrationCropRejected = false;
 	/** @brief Main-thread sweep state; its published copy is guarded by regionMutex. */
 	NR::CropCalibration calibration;
 	/** @brief Captured GPU frame the sweep last sampled, so one capture is never counted twice. */

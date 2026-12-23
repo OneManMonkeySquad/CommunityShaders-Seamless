@@ -11,7 +11,7 @@
 #		include "Common/Math.hlsli"
 #	endif  // VSHADER
 
-#	if (!defined(COMPUTESHADER) && !defined(CSHADER)) || defined(FRAMEBUFFER)
+#	if !defined(COMPUTESHADER) || defined(FRAMEBUFFER)
 #		include "Common/FrameBuffer.hlsli"
 #	endif
 cbuffer VRValues : register(b13)
@@ -320,7 +320,7 @@ namespace Stereo
 	}
 #endif  // PSHADER
 
-#ifdef VSHADER
+#if defined(VSHADER) || defined(GSHADER)
 	struct VR_OUTPUT
 	{
 		float4 VRPosition;

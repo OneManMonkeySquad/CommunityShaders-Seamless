@@ -59,33 +59,53 @@ namespace Skylighting
 		return mul(SharedData::skylightingSettings.ZenithViewProj, float4(positionMS + SharedData::skylightingSettings.ZenithOffset, 1)).xyz;
 	}
 
-	/**
-	 * @brief Looks positionMS up in the top-down zenith capture.
-	 * @return False outside the capture; otherwise its depth and the depth of the topmost occluder above it.
-	 */
-	bool SampleZenith(Texture2D<float> zenithDepth, float3 positionMS, out float positionDepth, out float occluderDepth)
+	/** @brief Returns the depth gap to the topmost occluder, positive below it. */
+	bool SampleZenith(Texture2D<float> zenithDepth, float3 positionMS, out float gap, out uint2 dims)
 	{
 		float3 positionOS = ZenithProject(positionMS);
 		float2 uv = float2(positionOS.x, -positionOS.y) * 0.5 + 0.5;
-		positionDepth = positionOS.z;
-		occluderDepth = 0;
-		if (!SharedData::skylightingSettings.ZenithValid || any(uv <= 0) || any(uv >= 1) || positionDepth <= 0 || positionDepth >= 1)
+		gap = 0;
+		dims = 0;
+		if (!SharedData::skylightingSettings.ZenithValid || any(uv <= 0) || any(uv >= 1) || positionOS.z <= 0 || positionOS.z >= 1)
 			return false;
 
-		uint2 dims;
 		zenithDepth.GetDimensions(dims.x, dims.y);
-		occluderDepth = zenithDepth.Load(int3(uv * dims, 0));
+		gap = positionOS.z - zenithDepth.Load(int3(uv * dims, 0));
 		return true;
 	}
 
 	/** @brief Whether an occluder lies above positionMS in the top-down zenith capture. */
 	uint GetZenithCoverage(Texture2D<float> zenithDepth, float3 positionMS)
 	{
-		float positionDepth, occluderDepth;
-		if (!SampleZenith(zenithDepth, positionMS, positionDepth, occluderDepth))
+		float gap;
+		uint2 dims;
+		if (!SampleZenith(zenithDepth, positionMS, gap, dims))
 			return COVERAGE_UNKNOWN;
-		return positionDepth > occluderDepth ? COVERAGE_COVERED : COVERAGE_OPEN;
+		return gap > 0 ? COVERAGE_COVERED : COVERAGE_OPEN;
 	}
+
+#if defined(SKYLIGHTING_COVERAGE)
+	bool RoofBelowUpperProbes(float3 positionMS, float3 normalWS, float upperProbeHeight)
+	{
+		float gap;
+		uint2 dims;
+		if (!SampleZenith(SkylightingZenithDepth, positionMS, gap, dims))
+			return false;
+
+		const float4x4 zenith = SharedData::skylightingSettings.ZenithViewProj;
+		const float depthScale = abs(zenith[2][2]);
+		if (gap <= 0 || gap >= upperProbeHeight * depthScale)
+			return false;
+
+		// The texel center can hit the same slope above the receiver.
+		const float2 halfTexel = rcp(float2(dims) * float2(length(zenith[0].xy), length(zenith[1].xy)));
+		const float slope = length(normalWS.xy) / max(abs(normalWS.z), EPSILON_DIVISION);
+		const float cellHeight = GetArraySize().z / GetArrayDims().z;
+		// A full cell would put every contributing probe below the roof.
+		const float bias = min(length(halfTexel) * slope, 0.5 * cellHeight);
+		return gap > bias * depthScale;
+	}
+#endif
 
 	float GetFadeOutFactor(float3 positionMS)
 	{
@@ -145,6 +165,11 @@ namespace Skylighting
 	}
 
 #if defined(PSHADER)
+	float3 ApplyAmbientOcclusion(float3 ambientColor, float3 albedo, float visibility)
+	{
+		return Color::IrradianceToGamma(Color::IrradianceToLinear(ambientColor) * MultiBounceAO(albedo, visibility));
+	}
+
 	void ApplySkylighting(inout float3 diffuseColor, inout float3 directionalAmbientColor, float3 albedo, float skylightingDiffuse)
 	{
 		float maxScale = 1.0;
@@ -158,16 +183,14 @@ namespace Skylighting
 
 		diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
 
-		float3 linAmbient = Color::IrradianceToLinear(directionalAmbientColor);
-		float3 multiBounceSkylighting = MultiBounceAO(albedo, skylightingDiffuse);
-		directionalAmbientColor = Color::IrradianceToGamma(linAmbient * multiBounceSkylighting);
+		directionalAmbientColor = ApplyAmbientOcclusion(directionalAmbientColor, albedo, skylightingDiffuse);
 
 		diffuseColor += directionalAmbientColor;
 	}
 #endif
 
 #if defined(PSHADER) || defined(SKYLIGHTING_PROBE_REGISTER)
-	sh2 Sample(float3 positionMS, float3 normalWS
+	sh2 SampleWithOrigin(float3 positionMS, float3 normalWS, float3 positionOffset, uint3 arrayOrigin
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 		,
 		out float shadowVisibility,
@@ -189,23 +212,21 @@ namespace Skylighting
 		const float3 CELL_SIZE = ARRAY_SIZE / ARRAY_DIM;
 		positionMS.xyz += normalWS * CELL_SIZE * 0.5;  // Receiver normal bias
 
-		float3 positionMSAdjusted = positionMS - SharedData::skylightingSettings.PosOffset.xyz;
+		float3 positionMSAdjusted = positionMS - positionOffset;
 		float3 uvw = positionMSAdjusted / ARRAY_SIZE + .5;
 
 		if (any(uvw < 0) || any(uvw > 1))
 			return scaledUnitSH;
 
-#	if defined(SKYLIGHTING_COVERAGE)
-		float receiverDepth, receiverOccluderDepth;
-		const bool receiverCovered = SampleZenith(SkylightingZenithDepth, positionMS, receiverDepth, receiverOccluderDepth) && receiverDepth > receiverOccluderDepth;
-#	endif
-
 		float3 cellVxCoord = uvw * ARRAY_DIM;
 		int3 cell000 = floor(cellVxCoord - 0.5);
 		float3 trilinearPos = cellVxCoord - 0.5 - cell000;
-		const uint3 arrayOrigin = SharedData::skylightingSettings.ArrayOrigin.xyz;
 		const uint3 lowerProbe = WrapProbeIndexOnce(uint3(max(cell000, 0)) + arrayOrigin, ARRAY_DIM);
 		const uint3 upperProbe = WrapProbeIndexOnce(uint3(max(cell000 + 1, 0)) + arrayOrigin, ARRAY_DIM);
+
+#	if defined(SKYLIGHTING_COVERAGE)
+		const bool roofAbove = RoofBelowUpperProbes(positionMS, normalWS, (1 - trilinearPos.z) * CELL_SIZE.z);
+#	endif
 
 		sh2 shSum = 0;
 		float shWsum = 0;
@@ -214,51 +235,70 @@ namespace Skylighting
 		float shadowWsum = 0;
 #	endif
 
-		for (int i = 0; i < 2; i++)
-			for (int j = 0; j < 2; j++)
-				for (int k = 0; k < 2; k++) {
-					int3 cellOffset = int3(i, j, k);
-					int3 cellID = cell000 + cellOffset;
+		[unroll] for (int i = 0; i < 2; i++)
+			[unroll] for (int j = 0; j < 2; j++)
+				[unroll] for (int k = 0; k < 2; k++)
+		{
+			int3 cellOffset = int3(i, j, k);
+			int3 cellID = cell000 + cellOffset;
 
-					if (any(cellID < 0) || any((uint3)cellID >= ARRAY_DIM))
-						continue;
+			// cellCentreMS - positionMSAdjusted == probeOffset * CELL_SIZE, and CELL_SIZE is the same on every axis.
+			float3 probeOffset = cellOffset - trilinearPos;
+			float3 trilinearWeights = 1 - abs(probeOffset);
+			bool inGrid = all(cellID >= 0) && all((uint3)cellID < ARRAY_DIM);
+			float triW = inGrid ? trilinearWeights.x * trilinearWeights.y * trilinearWeights.z : 0;
 
-					float3 probeOffset = cellOffset - trilinearPos;
-					float3 trilinearWeights = 1 - abs(probeOffset);
-					float triW = trilinearWeights.x * trilinearWeights.y * trilinearWeights.z;
+			uint3 cellTexID = cellOffset == 0 ? lowerProbe : upperProbe;
 
-					uint3 cellTexID = cellOffset == 0 ? lowerProbe : upperProbe;
-
-					// https://handmade.network/p/75/monter/blog/p/7288-engine_work__global_illumination_with_irradiance_probes
-					// Hard tangent check: a wrapped weight lets probes across thin occluders (roofs) leak the probe grid in.
-					float tangentWeight = saturate(dot(probeOffset, normalWS) * rsqrt(max(dot(probeOffset, probeOffset), EPSILON_WEIGHT_SUM))) + MIN_TANGENT_WEIGHT;
+			// https://handmade.network/p/75/monter/blog/p/7288-engine_work__global_illumination_with_irradiance_probes
+			// Hard tangent check: a wrapped weight lets probes across thin occluders (roofs) leak the probe grid in.
+			float tangentWeight = saturate(dot(probeOffset, normalWS) * rsqrt(max(dot(probeOffset, probeOffset), EPSILON_WEIGHT_SUM))) + MIN_TANGENT_WEIGHT;
 #	if defined(SKYLIGHTING_COVERAGE)
-					// An open probe above the occluder covering the receiver sees sky through that roof; open probes below it are beside the receiver
-					float3 cellCentreMS = (cellID + 0.5 - ARRAY_DIM / 2) * CELL_SIZE;
-					[branch] if (receiverCovered && SkylightingProbeCoverage[cellTexID] == COVERAGE_OPEN &&
-								 ZenithProject(cellCentreMS + SharedData::skylightingSettings.PosOffset.xyz).z < receiverOccluderDepth)
-						tangentWeight = MIN_TANGENT_WEIGHT;
+			// Only the upper layer can see sky through the receiver's roof.
+			[branch] if (k == 1 && roofAbove)
+			{
+				if (SkylightingProbeCoverage[cellTexID] == COVERAGE_OPEN)
+					tangentWeight = MIN_TANGENT_WEIGHT;
+			}
 #	endif
-					float shW = triW * tangentWeight;
-					shSum = SphericalHarmonics::Add(shSum, SphericalHarmonics::Scale(SkylightingProbeArray[cellTexID], shW));
-					shWsum += shW;
+			float shW = triW * tangentWeight;
+			shSum = SphericalHarmonics::Add(shSum, SphericalHarmonics::Scale(SkylightingProbeArray[cellTexID], shW));
+			shWsum += shW;
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
-					[branch] if (sampleShadowVisibility && SharedData::skylightingSettings.ShadowDataAvailable != 0)
-					{
-						shadowSum += ShadowVisibilityProbeArray[cellTexID] * triW;
-						shadowWsum += triW;
-					}
+			[branch] if (sampleShadowVisibility && SharedData::skylightingSettings.ShadowDataAvailable != 0)
+			{
+				shadowSum += ShadowVisibilityProbeArray[cellTexID] * triW;
+				shadowWsum += triW;
+			}
 #	endif
-				}
+		}
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
-		float fadeOut = GetFadeOutFactor(positionMS);
+		float3 fadeUVW = saturate(uvw);
+		float3 dists = min(fadeUVW, 1 - fadeUVW);
+		float edgeDist = min(dists.x, min(dists.y, dists.z));
+		float fadeOut = saturate(edgeDist / FADE_MARGIN);
 		if (SharedData::skylightingSettings.ShadowDataAvailable != 0)
 			shadowVisibility = lerp(1.0, shadowSum / max(shadowWsum, EPSILON_WEIGHT_SUM), fadeOut);
 #	endif
 
 		return SphericalHarmonics::Scale(shSum, rcp(shWsum + EPSILON_WEIGHT_SUM));
+	}
+
+	sh2 Sample(float3 positionMS, float3 normalWS
+#	if defined(SKYLIGHTING_SHADOW_VIS)
+		,
+		out float shadowVisibility, bool sampleShadowVisibility = true
+#	endif
+	)
+	{
+		return SampleWithOrigin(positionMS, normalWS, SharedData::skylightingSettings.PosOffset.xyz, SharedData::skylightingSettings.ArrayOrigin.xyz
+#	if defined(SKYLIGHTING_SHADOW_VIS)
+			,
+			shadowVisibility, sampleShadowVisibility
+#	endif
+		);
 	}
 
 	float GetSkylightingDiffuse(sh2 skylightingSH, float3 positionMS, float3 evalNormal, float vertexAO = 1.0)

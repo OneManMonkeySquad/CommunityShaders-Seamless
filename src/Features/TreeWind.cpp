@@ -5,7 +5,9 @@
 #include "../I18n/I18n.h"
 #include "Features/Wind/Wind.h"
 #include "Globals.h"
+#include "RE/B/BGSDistantObjectBlock.h"
 #include "State.h"
+#include "Utils/WeatherStorm.h"
 
 #define I18N_KEY_PREFIX "feature.tree_wind."
 
@@ -165,22 +167,22 @@ void TreeWind::ApplyPreset(Preset a_preset)
 
 	switch (a_preset) {
 	case Preset::Gentle:
-		settings.Amplitude = 50.0f;
-		settings.BaseSpeed = 0.45f;
+		settings.Amplitude = 25.0f;
+		settings.BaseSpeed = 0.15f;
 		settings.Flutter = 0.15f;
 		settings.FlutterShare = 0.4f;
-		settings.GustStrengthCalm = 0.5f;
-		settings.GustStrengthStorm = 2.0f;
+		settings.GustStrengthCalm = 0.25f;
+		settings.GustStrengthStorm = 1.0f;
 		settings.GustRarityStorm = 10.0f;
 		break;
 	case Preset::Windy:
-		settings.Amplitude = 110.0f;
-		settings.BaseSpeed = 0.8f;
+		settings.Amplitude = 55.0f;
+		settings.BaseSpeed = 0.27f;
 		settings.Flutter = 0.35f;
 		settings.FlutterShare = 0.8f;
-		settings.GustStrengthCalm = 2.0f;
+		settings.GustStrengthCalm = 1.0f;
 		settings.GustRarityCalm = 20.0f;
-		settings.GustStrengthStorm = 5.0f;
+		settings.GustStrengthStorm = 2.5f;
 		break;
 	case Preset::Default:
 		break;
@@ -189,6 +191,19 @@ void TreeWind::ApplyPreset(Preset a_preset)
 
 struct TreeWind::Hooks
 {
+	struct LoadDistantObjects
+	{
+		static RE::BGSDistantObjectBlock* thunk(RE::BGSDistantObjectBlock* a_self, RE::BGSTerrainNode* a_terrain, RE::BSStream& a_stream)
+		{
+			auto* block = func(a_self, a_terrain, a_stream);
+			// The frame waits for terrain preparation; streaming finishes before that barrier.
+			if (globals::features::treeWind.prepareModdedCrowns.load(std::memory_order_relaxed) && block && block->node)
+				TreeShapes::BendWeights::PrepareCrowns(block->node.get());
+			return block;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	struct BSLightingShader_SetupGeometry
 	{
 		static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
@@ -231,6 +246,7 @@ struct TreeWind::Hooks
 
 	static void Install()
 	{
+		stl::detour_thunk<LoadDistantObjects>(REL::RelocationID(30737, 31575));
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x7, BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x6, BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
@@ -254,10 +270,10 @@ void TreeWind::PostPostLoad()
 void TreeWind::BeginDraw(RE::BSRenderPass* a_pass)
 {
 	drawBendWeights = nullptr;
-	if (!swayActive)
+	if (!swayActive || !a_pass || !a_pass->geometry)
 		return;
-	const auto kind = TreeShapes::Classify(a_pass, settings.TreeModSupport);
-	drawBendWeights = kind == TreeShapes::Kind::None ? nullptr : bendWeights.Get(a_pass->geometry, kind, globals::state->frameCount, settings.TreeModSupport);
+	const auto kind = TreeShapes::Classify(a_pass->geometry, a_pass->shaderProperty, settings.TreeModSupport, a_pass->geometry->world.scale);
+	drawBendWeights = kind == TreeShapes::Kind::None ? nullptr : bendWeights.Get(a_pass->geometry, kind, settings.TreeModSupport);
 }
 
 void TreeWind::EndDraw()
@@ -267,28 +283,21 @@ void TreeWind::EndDraw()
 
 void TreeWind::SetupResources()
 {
+	canStreamWeights = (globals::d3d::device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) == 0;
+	bendWeights.SetCanStreamWeights(canStreamWeights);
 	windOnCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOn");
 	windOffCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOff");
 }
 
-float TreeWind::GetStorminess(const RE::TESWeather* a_weather) const
+float TreeWind::GetStorminess(const RE::Sky& a_sky) const
 {
-	if (!a_weather)
-		return 0.0f;
-
-	// Vanilla weather wind barely differs between clear and storm, so the weather type counts too
-	using Flag = RE::TESWeather::WeatherDataFlag;
-	float typeStorminess = 0.0f;
-	if (a_weather->data.flags.any(Flag::kRainy))
-		typeStorminess = settings.GustRainy;
-	else if (a_weather->data.flags.any(Flag::kSnow))
-		typeStorminess = settings.GustSnow;
-	else if (a_weather->data.flags.any(Flag::kCloudy))
-		typeStorminess = settings.GustCloudy;
-
-	const float wind = static_cast<float>(a_weather->data.windSpeed) / 255.0f;
-	const float windStorminess = std::clamp((wind - settings.GustWindCalm) / std::max(settings.GustWindStorm - settings.GustWindCalm, 0.01f), 0.0f, 1.0f);
-	return std::clamp(std::max(typeStorminess, windStorminess), 0.0f, 1.0f);
+	return Util::WeatherStorm::Of(a_sky, {
+											 .rainy = settings.GustRainy,
+											 .snow = settings.GustSnow,
+											 .cloudy = settings.GustCloudy,
+											 .calmWindSpeed = settings.GustWindCalm,
+											 .stormWindSpeed = settings.GustWindStorm,
+										 });
 }
 
 void TreeWind::Reset()
@@ -305,13 +314,10 @@ void TreeWind::Reset()
 			float speed;
 			if (wind.GetPublishedAmbientWind(direction, speed)) {
 				windSpeed = std::clamp(speed, 0.0f, 1.0f);
-				windAngle = std::atan2(direction.x, direction.y);
+				windAngle = std::atan2(direction.y, direction.x);
 			}
 		}
-		const float weatherPct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
-		storminess = sky->lastWeather ?
-		                 GetStorminess(sky->currentWeather) * weatherPct + GetStorminess(sky->lastWeather) * (1.0f - weatherPct) :
-		                 GetStorminess(sky->currentWeather);
+		storminess = GetStorminess(*sky);
 	}
 
 	const float gustStrength = std::lerp(settings.GustStrengthCalm, settings.GustStrengthStorm, storminess);
@@ -336,6 +342,9 @@ void TreeWind::Reset()
 	// The map menus draw the LOD too, and it should stand still there. While off, the draws skip all
 	// per-draw work; both buffers then read as off, whatever is still bound at VS b8.
 	swayActive = settings.Enabled && !globals::state->isMapMenuOpen;
+	prepareModdedCrowns.store(canStreamWeights && swayActive && settings.TreeModSupport, std::memory_order_relaxed);
+	boundWindCB = nullptr;
+	boundBendWeights = nullptr;
 
 	WindCB data{};
 	data.Wind = float4{ static_cast<float>(phase), static_cast<float>(prevPhase), windSpeed, windAngle };
@@ -348,11 +357,12 @@ void TreeWind::Reset()
 	data.Params.z = 0.0f;
 	windOffCB->Update(data);
 
+	bendWeights.Commit();
 	if (bendWeightsTreeModSupport != settings.TreeModSupport) {
 		bendWeights.Clear();
 		bendWeightsTreeModSupport = settings.TreeModSupport;
 	} else if (globals::state->frameCount % 300 == 0) {
-		bendWeights.Evict(globals::state->frameCount);
+		bendWeights.Evict();
 	}
 }
 
@@ -365,19 +375,31 @@ void TreeWind::SetShaderResources(ID3D11DeviceContext* a_context)
 		return;
 
 	const auto type = shader->shaderType.get();
+	ID3D11Buffer* buffer = nullptr;
 	// Standard tree LOD draws only trees, and sways from its instance data without bend data
 	if (type == RE::BSShader::Type::DistantTree) {
-		ID3D11Buffer* buffer = windOnCB->CB();
-		a_context->VSSetConstantBuffers(kWindVertexSlot, 1, &buffer);
+		buffer = windOnCB->CB();
+	} else if (type == RE::BSShader::Type::Lighting || type == RE::BSShader::Type::Utility) {
+		buffer = drawBendWeights ? windOnCB->CB() : windOffCB->CB();
+		// A draw without bend data reads the off buffer and never samples its data slot, so the last bend data can stay
+		if (drawBendWeights && drawBendWeights != boundBendWeights) {
+			a_context->VSSetShaderResources(kWindVertexDataSlot, 1, &drawBendWeights);
+			boundBendWeights = drawBendWeights;
+		}
+	} else {
+		// The engine's grass draws bind their own cb8 at the same vertex slot
+		if (type == RE::BSShader::Type::Grass) {
+			boundWindCB = nullptr;
+			boundBendWeights = nullptr;
+		}
 		return;
 	}
-	if (type != RE::BSShader::Type::Lighting && type != RE::BSShader::Type::Utility)
-		return;
 
-	ID3D11Buffer* buffer = drawBendWeights ? windOnCB->CB() : windOffCB->CB();
-	a_context->VSSetConstantBuffers(kWindVertexSlot, 1, &buffer);
-	if (drawBendWeights)
-		a_context->VSSetShaderResources(kWindVertexDataSlot, 1, &drawBendWeights);
+	// Most draws in a row are not tree LOD and want the same off buffer
+	if (buffer != boundWindCB) {
+		a_context->VSSetConstantBuffers(kWindVertexSlot, 1, &buffer);
+		boundWindCB = buffer;
+	}
 }
 
 #undef I18N_KEY_PREFIX

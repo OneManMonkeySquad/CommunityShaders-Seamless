@@ -2,10 +2,9 @@
 #define __SNOW_DEFORMATION_UPDATE_PARAMS_HLSLI__
 
 #define MAX_STAMPS 96
-#define TILE_TEXELS 64
-#define FIELD_TEXELS 2048
-#define BLANKET_TEXELS 128
-#define BLANKET_CELL 64
+#include "SnowDeformation/Surface.hlsli"
+#define TILE_TEXELS SD_TILE_TEXELS
+#define FIELD_TEXELS SD_FIELD_TEXELS
 
 cbuffer UpdateParams : register(b0)
 {
@@ -19,6 +18,8 @@ cbuffer UpdateParams : register(b0)
 	float4 BlanketShape;
 	float4 BlanketFade;
 	float4 Coarse;
+	float4 MaterialOrigin;
+	float4 SurfaceResponse[8];  // depth, radius, rim, per-frame retention
 	float4 Stamps[MAX_STAMPS];
 	float4 StampShape[MAX_STAMPS];
 	float4 StampMotion[MAX_STAMPS];

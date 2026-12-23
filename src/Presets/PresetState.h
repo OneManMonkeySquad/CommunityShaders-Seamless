@@ -23,11 +23,15 @@ namespace PresetState
 	inline constexpr const char* kBootPreferencesVersionKey = "bootPreferencesVersion";
 	inline constexpr int kBootPreferencesVersion = 1;
 	inline constexpr const char* kBaseSettingsCustomizationsKey = "baseSettingsCustomizations";
+	inline constexpr const char* kBaselineOrderVersionKey = "baselineOrderVersion";
+	inline constexpr int kBaselineOrderVersion = 1;
 	inline constexpr const char* kPreferredScenePacksKey = "preferredScenePackIds";
+	inline constexpr const char* kScenePackOrderKey = "scenePackOrder";
+	inline constexpr const char* kUnavailableChoicesKey = "unavailablePresetChoices";
 	inline constexpr std::array kPrivateKeys{
 		"featureSettingsVersion", "normalizedFeatureNames", "baseSettingsCustomizations",
 		"removedLegacyPackIds", "disabledBaselinePackIds", "enabledScenePackIds",
-		"disabledScenePackIds", kPreferredScenePacksKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder"
+		"disabledScenePackIds", kPreferredScenePacksKey, kScenePackOrderKey, kUnavailableChoicesKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder", kBaselineOrderVersionKey
 	};
 
 	/** @brief Reads explicit boot preferences and drops copied defaults from legacy settings. */
@@ -57,6 +61,10 @@ namespace PresetState
 			for (const auto key : kPrivateKeys)
 				if (!state.contains(key) && saved.contains(key))
 					state[key] = saved.at(key);
+		if (!state.contains("baselinePackIds")) {
+			if (const auto previous = state.find("lastSharedBaselinePackIds"); previous != state.end() && previous->is_array())
+				state["baselinePackIds"] = *previous;
+		}
 		return state;
 	}
 
@@ -169,6 +177,23 @@ namespace PresetState
 		state[key] = std::move(ids);
 	}
 
+	/** @brief Imports Base Settings changes saved by Community Shaders. */
+	inline void ReconcileSharedBaselines(nlohmann::json& state, std::span<const std::string> previous, std::span<const std::string> current)
+	{
+		const auto shared = state.find("lastSharedBaselinePackIds");
+		if (shared == state.end() || !shared->is_array())
+			return;
+		// CS drops unavailable packs on discovery but records Remove Baseline in defaultPacksSeen.
+		const auto seen = ReadIds(state, "defaultPacksSeen");
+		const auto scenes = ReadIds(state, "enabledScenePackIds");
+		for (const auto& id : previous)
+			if (!std::ranges::contains(current, id) && (std::ranges::contains(seen, id) || std::ranges::contains(scenes, id)))
+				SetDisabled(state, "disabledBaselinePackIds", id, true);
+		for (const auto& id : current)
+			if (!std::ranges::contains(previous, id))
+				SetDisabled(state, "disabledBaselinePackIds", id, false);
+	}
+
 	/** @brief Enables overlapping Base Settings in application order unless explicitly disabled. */
 	inline nlohmann::json DiscoverBaselines(const nlohmann::json& state, std::span<const std::string> discovered, bool automatic = true)
 	{
@@ -202,12 +227,21 @@ namespace PresetState
 		return result;
 	}
 
+	/** @brief Reorders a subset of installed Base Settings within its existing priority slots. */
+	inline void ApplyBaselineSubsetOrder(std::span<std::string> installed, std::span<const std::string> subset)
+	{
+		auto next = subset.begin();
+		for (auto& id : installed)
+			if (std::ranges::find(subset, id) != subset.end())
+				id = *next++;
+	}
+
 	/** @brief Keeps disabled presets in their priority slots while accepting upstream changes to enabled order. */
 	inline std::vector<std::string> RetainBaselineOrder(std::span<const std::string> previous, std::span<const std::string> enabled,
-		std::span<const std::string> discovered, bool customized)
+		std::span<const std::string> discovered)
 	{
 		std::vector<std::string> result;
-		for (const auto source : { customized ? previous : discovered, discovered })
+		for (const auto source : { previous, discovered })
 			for (const auto& id : source)
 				if (std::ranges::find(discovered, id) != discovered.end() && std::ranges::find(result, id) == result.end())
 					result.push_back(id);
@@ -215,10 +249,7 @@ namespace PresetState
 		for (const auto& id : enabled)
 			if (std::ranges::find(result, id) != result.end())
 				active.push_back(id);
-		size_t index = 0;
-		for (auto& id : result)
-			if (std::ranges::find(active, id) != active.end())
-				id = active[index++];
+		ApplyBaselineSubsetOrder(result, active);
 		return result;
 	}
 

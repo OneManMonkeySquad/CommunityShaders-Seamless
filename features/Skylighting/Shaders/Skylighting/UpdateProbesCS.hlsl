@@ -15,9 +15,9 @@ struct DirectionalShadowLightData
 	column_major float4x4 InvShadowProj[2];
 	float2 EndSplitDistances;
 	float2 StartSplitDistances;
-	column_major float4x4 FocusShadowProj[4];
-	uint FocusShadowCount;
+	float DistantEndSplit;
 	uint3 _pad0;
+	column_major float4x4 DistantShadowProj;
 };
 StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t2);
 #endif
@@ -101,15 +101,17 @@ static const float3 noise3D[32] = {
 		if (settings.SeamlessSettle) {
 			// SeamlessSkyrim: walked out of a doorway there was no loading screen to hide the fade-in,
 			// and the street was lit as if nothing stood over it, darkening for seconds. These frames,
-			// a probe is taken at full confidence from its first sample on, and the following ones
-			// are averaged into it. Stored as fadeInThreshold frames and up: what the fade-in below
-			// reads as fully confident, so the usual accumulation goes on from there.
-			if (storedAccumFrames < (uint)fadeInThreshold) {
-				accumFrames = (uint)fadeInThreshold;
-			} else {
-				occlusionSH = lerp(outProbeArray[probeTexID], occlusionSH, rcp(storedAccumFrames - (uint)fadeInThreshold + 2));
-				accumFrames = storedAccumFrames + 1;
-			}
+			// a probe's samples are averaged at full confidence. Stored as fadeInThreshold frames and
+			// up: what the fade-in below reads as fully confident, so the usual accumulation goes on
+			// from there. The average starts from the open sky, as the street looked through the
+			// doorway, counted as openSamples: a sample is one random direction, and a probe gets one in
+			// four captures. The first one taken alone, when something stood in its way, turned a
+			// quarter of the street black until the next.
+			const uint openSamples = 2;
+			const bool firstSample = storedAccumFrames < (uint)fadeInThreshold;
+			const uint samples = firstSample ? 0 : storedAccumFrames - (uint)fadeInThreshold + 1;
+			occlusionSH = lerp(firstSample ? unitSH : outProbeArray[probeTexID], occlusionSH, rcp(openSamples + samples + 1));
+			accumFrames = (uint)fadeInThreshold + samples;
 		} else {
 			if (isValid) {
 				float lerpFactor = rcp(accumFrames);
