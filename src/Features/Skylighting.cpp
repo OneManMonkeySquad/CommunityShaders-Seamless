@@ -109,22 +109,6 @@ bool Skylighting::EnsureProbeVolumes()
 	return true;
 }
 
-void Skylighting::ReleaseProbeVolumes()
-{
-	if (!texProbeArray)
-		return;
-	ID3D11ShaderResourceView* nullViews[4] = {};
-	auto context = globals::d3d::context;
-	context->PSSetShaderResources(50, 2, nullViews);
-	context->PSSetShaderResources(53, 1, nullViews);
-	context->VSSetShaderResources(50, 4, nullViews);
-	for (auto** volume : { &texProbeArray, &texAccumFramesArray, &texProbeCoverage, &texShadowBitmask, &texShadowVisibility }) {
-		delete *volume;
-		*volume = nullptr;
-	}
-	queuedResetSkylighting = true;
-}
-
 void Skylighting::ResetSkylighting()
 {
 	// Without volumes there is nothing to clear; queuedResetSkylighting stays set, so the reset runs once they exist.
@@ -333,14 +317,9 @@ void Skylighting::Prepass()
 	if (globals::state->isMapMenuOpen)
 		return;
 
-	// Shaders return unit SH inside interior cells (SharedData::InInterior), so the probe volumes are freed after a
-	// short stay indoors and recreated, cleared and rebuilt on the first exterior frame.
-	const bool interiorCell = Util::IsInterior();
-	interiorFrames = interiorCell ? interiorFrames + 1 : 0;
-	if (interiorFrames > kReleaseInteriorFrames)
-		ReleaseProbeVolumes();
-	else if (!interiorCell)
-		EnsureProbeVolumes();
+	// SeamlessSkyrim: not freed indoors, though nothing reads the probes there: walking out of a doorway has no
+	// loading screen to hide making the volumes again (about 125 MB) and starting every probe over.
+	EnsureProbeVolumes();
 
 	bool interior = true;
 

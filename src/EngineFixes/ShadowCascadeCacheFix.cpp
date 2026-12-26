@@ -144,8 +144,12 @@ void ShadowCascadeCacheFix::RejectAllCasters(RE::BSShadowLight::ShadowmapDescrip
 void ShadowCascadeCacheFix::OnCamerasUpdated(RE::BSShadowDirectionalLight* light, const RE::NiCamera* viewCamera)
 {
 	const auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
-	if (!viewCamera || !shadowSceneNode || shadowSceneNode->GetRuntimeData().sunShadowDirLight != light || !GetShadowMapSize())
+	if (!viewCamera || !shadowSceneNode || !GetShadowMapSize())
 		return;
+	if (shadowSceneNode->GetRuntimeData().sunShadowDirLight != light) {
+		PlaceOnly(light, viewCamera);
+		return;
+	}
 	// A load screen swaps the loaded cells under the cached slices, so draw everything fresh after one.
 	if (sunLight != light || globals::state->IsMainOrLoadingMenuOpen()) {
 		sunLight = light;
@@ -220,6 +224,18 @@ void ShadowCascadeCacheFix::OnCamerasUpdated(RE::BSShadowDirectionalLight* light
 		state.sunVector = sun.sunVector;
 		state.framesReused = 0;
 		state.valid = true;
+	}
+}
+
+void ShadowCascadeCacheFix::PlaceOnly(RE::BSShadowDirectionalLight* light, const RE::NiCamera* viewCamera)
+{
+	auto& descriptors = light->GetRuntimeData().shadowmapDescriptors;
+	const auto& sun = light->GetShadowDirectionalLightRuntimeData();
+	const uint32_t count = std::min<uint32_t>(descriptors.size(), kMaxCascades);
+	for (uint32_t i = 0; i < count; ++i) {
+		const Fit fit = FitSlice(viewCamera, descriptors[i].camera.get(), sun.startSplitDistances[i], sun.endSplitDistances[i]);
+		CascadeState placed;
+		PlaceCascade(descriptors[i], fit, fit.radius * (1.0f + (kMaxReuseFrames[i] ? kReuseMargin : 0.0f)), placed);
 	}
 }
 

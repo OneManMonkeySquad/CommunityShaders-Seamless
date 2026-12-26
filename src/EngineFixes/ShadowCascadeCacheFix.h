@@ -98,6 +98,12 @@ private:
 
 	/** @brief Runs after the engine placed every cascade camera for this frame. */
 	static void OnCamerasUpdated(RE::BSShadowDirectionalLight* light, const RE::NiCamera* viewCamera);
+	/**
+	 * @brief SeamlessSkyrim: places the cascades of a sun other than the world's, that of the space behind a door,
+	 * whose maps the plugin draws every frame. On the squares the world's get: shadows shifted at the crossing
+	 * otherwise, where the one sun's maps take over from the other's.
+	 */
+	static void PlaceOnly(RE::BSShadowDirectionalLight* light, const RE::NiCamera* viewCamera);
 	/** @brief Bounding sphere of the view slice [a_near, a_far] in the light camera's basis. */
 	static Fit FitSlice(const RE::NiCamera* viewCamera, const RE::NiCamera* lightCamera, float a_near, float a_far);
 	/** @brief Re-places a cascade camera on a texel-snapped square and culls to that square. */

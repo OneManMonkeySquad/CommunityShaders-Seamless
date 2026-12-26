@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "EngineFixes/ShadowCascadeCacheFix.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
@@ -290,6 +291,9 @@ SKSE_EXPORT void SeamlessPortal_SpaceChanged()
 	cubemaps.capturesSinceReset = 0;
 	cubemaps.nextTask = DynamicCubemaps::NextTask::kCaptureInferAndIrradianceA;
 	globals::features::ibl.seamlessSpaceChanged = true;
+	// Both sides of a city gate share coordinates: the kept cascades still covered the view, with the
+	// casters of the side the player left.
+	ShadowCascadeCacheFix::Invalidate();
 }
 
 SKSE_EXPORT void SeamlessPortal_EndPass()
