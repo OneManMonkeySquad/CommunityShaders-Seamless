@@ -429,6 +429,8 @@ namespace ShadowCasterManager
 	/// recreation a promotion does, which is exactly what the fade-in must not
 	/// restart on. Cleared on the scene/cell resets that recycle NiLights.
 	std::unordered_set<const RE::NiLight*> s_everHadShadow;
+	// SeamlessSkyrim: the frame of the last session reset, that is of the arrival in another space.
+	static int32_t s_sessionResetFrame = -1;
 
 	/// Lights whose shadow had faded out before they lost their slot, so a reclaimed tile fades back in rather than popping in.
 	std::unordered_set<const RE::NiLight*> s_fadedOutLights;
@@ -3527,7 +3529,12 @@ namespace ShadowCasterManager
 		if (e->LastDrawnFrame < 0) {
 			const auto* ni = e->Light ? e->Light->light.get() : nullptr;
 			PruneIfOversized(s_everHadShadow, 1024);
-			const bool firstShadow = !ni || s_everHadShadow.insert(ni).second;
+			// SeamlessSkyrim: a space's lights as the player arrives were never seen without their shadows:
+			// through the doorway they were dimmed by what stands in their way (SetupPortalStrictLights).
+			// Faded in, with no loading screen over it, they shone through the walls for a quarter of a
+			// second. One is drawn every frame at least, so all have had their turn after a frame per slot.
+			const bool arriving = s_sessionResetFrame >= 0 && now - s_sessionResetFrame <= s_lights.Size;
+			const bool firstShadow = (!ni || s_everHadShadow.insert(ni).second) && !arriving;
 			if ((firstShadow || e->fadeOnAdmit) && !(AtlasActive() && HasSampledShadowForOwner(ni)))
 				e->FadeStartSeconds = Util::GetNowSecs();
 		}
@@ -4531,6 +4538,7 @@ namespace ShadowCasterManager
 		s_everHadShadow.clear();
 		s_fadedOutLights.clear();
 		s_lastValidFrame.clear();
+		s_sessionResetFrame = *globals::game::frameCounter;
 		ResetSession();
 		return true;
 	}
