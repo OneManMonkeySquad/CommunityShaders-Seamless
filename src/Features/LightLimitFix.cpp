@@ -485,7 +485,8 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 		}
 		// As SeamlessSkyrim's cull trusts bounds (kBoundSlack).
 		constexpr float kSlack = 50.0f;
-		auto convert = [&](RE::BSLight* a_light) {
+		// a_carried: 0 for the scene's own lights, for one the player carries what its fade is multiplied by.
+		auto convert = [&](RE::BSLight* a_light, float a_carried = 0.0f) {
 			auto* niLight = a_light ? a_light->light.get() : nullptr;
 			if (!niLight)
 				return;
@@ -501,6 +502,13 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 					return;
 			}
 			light.fade *= a_light->lodDimmer;
+			if (a_carried > 0.0f) {
+				// As UpdateLights has it for the player's own side: the two meet at the threshold.
+				auto& effects11 = globals::features::effects11;
+				if (effects11.enableEffect)
+					effects11.OverridePointLightColor(light.color);
+				light.fade *= a_carried;
+			}
 			// Drop the shadow flags so the shader doesn't sample a shadow mask.
 			light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 			cached->lights.push_back(light);
@@ -514,6 +522,18 @@ bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
 			convert(light.get());
 		for (auto& light : sceneData.activeShadowLights)
 			convert(light.get());
+		// The player's torch or light spell is in the world's scene, whose clustered lights
+		// Lighting.hlsl leaves out for a merged room's shapes: its light ended at the doorway.
+		using PlayerLight_t = RE::BSLight* (*)(int, int, float*);
+		static const PlayerLight_t playerLight = [] {
+			auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+			return module ? reinterpret_cast<PlayerLight_t>(GetProcAddress(module, "SeamlessPortal_PlayerLight")) : nullptr;
+		}();
+		if (room >= 0 && playerLight) {
+			float brightness;
+			for (int i = 0; auto* light = playerLight(room, i, &brightness); ++i)
+				convert(light, brightness);
+		}
 	}
 
 	static eastl::vector<Candidate> candidates;
