@@ -170,7 +170,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 
 #	if defined(IBL)
 	if (seamlessStreet && SharedData::SeamlessStreetIBL()) {
-		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(seamlessStreetDALC, -normalWS);
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(seamlessStreetDALC, -normalWS, positionWS.xyz);
 	} else if (SharedData::iblSettings.EnableIBL && !seamlessStreet) {
 #		if defined(SKYLIGHTING)
 		float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, normalWS, Skylighting::GetFadeOutFactor(positionMS));
