@@ -899,7 +899,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 frontAmbientColor = Color::Ambient(max(0, SeamlessGrassAmbient(SharedData::GetAmbient(normal), normal)));
 #				if defined(IBL)
 	if (SeamlessStreetGrass() && SharedData::SeamlessStreetIBL())
-		frontAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(frontAmbientColor, -normal);
+		frontAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(frontAmbientColor, -normal, input.WorldPosition.xyz);
 	else if (SharedData::iblSettings.EnableIBL && !SeamlessStreetGrass())
 		frontAmbientColor = ImageBasedLighting::GetDiffuseIBL(frontAmbientColor, -normal, input.WorldPosition.xyz);
 #				endif
@@ -924,7 +924,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				ambientColor = Color::Ambient(max(0, SeamlessGrassAmbient(SharedData::GetAmbient(transmissionNormal), transmissionNormal)));
 #				if defined(IBL)
 				if (SeamlessStreetGrass() && SharedData::SeamlessStreetIBL())
-					ambientColor = ImageBasedLighting::GetStreetDiffuseIBL(ambientColor, -transmissionNormal);
+					ambientColor = ImageBasedLighting::GetStreetDiffuseIBL(ambientColor, -transmissionNormal, input.WorldPosition.xyz);
 				else if (SharedData::iblSettings.EnableIBL && !SeamlessStreetGrass())
 					ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, -transmissionNormal, input.WorldPosition.xyz);
 #				endif
@@ -1274,7 +1274,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 frontAmbientColor = Color::Ambient(max(0, SeamlessGrassAmbient(SharedData::GetAmbient(normal), normal)));
 #				if defined(IBL)
 	if (SeamlessStreetGrass() && SharedData::SeamlessStreetIBL())
-		frontAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(frontAmbientColor, -normal);
+		frontAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(frontAmbientColor, -normal, input.WorldPosition.xyz);
 	else if (SharedData::iblSettings.EnableIBL && !SeamlessStreetGrass())
 		frontAmbientColor = ImageBasedLighting::GetDiffuseIBL(frontAmbientColor, -normal, input.WorldPosition.xyz);
 #				endif
@@ -1307,7 +1307,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				ambientColor = Color::Ambient(max(0, SeamlessGrassAmbient(SharedData::GetAmbient(transmissionNormal), transmissionNormal)));
 #				if defined(IBL)
 				if (SeamlessStreetGrass() && SharedData::SeamlessStreetIBL())
-					ambientColor = ImageBasedLighting::GetStreetDiffuseIBL(ambientColor, -transmissionNormal);
+					ambientColor = ImageBasedLighting::GetStreetDiffuseIBL(ambientColor, -transmissionNormal, input.WorldPosition.xyz);
 				else if (SharedData::iblSettings.EnableIBL && !SeamlessStreetGrass())
 					ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, -transmissionNormal, input.WorldPosition.xyz);
 #				endif
@@ -1522,7 +1522,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 #			if defined(IBL)
 	if (SeamlessStreetGrass() && SharedData::SeamlessStreetIBL())
-		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal);
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 	else if (SharedData::iblSettings.EnableIBL && !SeamlessStreetGrass())
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #			endif

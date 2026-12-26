@@ -62,7 +62,10 @@ namespace ImageBasedLighting
 		// Interiors have no sky IBL, so the fallback would fade to black.
 		if (SharedData::iblSettings.EnableReflectionFallback == 0 || SharedData::InInterior)
 			return 0.0f;
-		return saturate(length(positionMS) / max(SharedData::iblSettings.ReflectionFallbackDistance, 1.0f));
+		// SeamlessSkyrim: while IBL fades in from the light there is without it (DiffuseIBLCS), that light is in the
+		// environment's part alone. With the sky's part only, everything past the distance was black at first.
+		const float seamlessWithoutIBL = SkyIBLTexture.Load(int3(4, 0, 0)).x;
+		return saturate(length(positionMS) / max(SharedData::iblSettings.ReflectionFallbackDistance, 1.0f)) * (1.0 - seamlessWithoutIBL);
 	}
 
 	float3 ApplyIBLReflectionFallback(float3 iblColor, float3 reflectionsColor, float3 positionMS = float3(0, 0, 0))
@@ -189,7 +192,7 @@ namespace ImageBasedLighting
 	/// (SharedData::SeamlessStreetIBL): its own ambient in place of the interior's, and the IBL of the
 	/// last time the player was out (the textures hold the interior's). Without the sky's light the
 	/// street was darker and less blue than outside, and changed at once on walking out.
-	float3 GetStreetDiffuseIBL(float3 streetDALC, float3 rayDir)
+	float3 GetStreetDiffuseIBL(float3 streetDALC, float3 rayDir, float3 positionMS)
 	{
 		float3 linEnv;
 		if (SharedData::iblSettings.DALCMode >= 2) {
@@ -198,6 +201,9 @@ namespace ImageBasedLighting
 			const float3 streetDALC0 = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(0, 0))));
 			linEnv = Color::Saturation(GetOutdoorIBL(0, rayDir), SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale *
 			         GetIBLRatio(streetDALC0, GetOutdoorIBL(0, float3(0, 0, 0)));
+			// The distance fallback it has outdoors, which is off for the frame of an interior.
+			if (SharedData::iblSettings.EnableReflectionFallback)
+				linEnv *= 1.0 - saturate(length(positionMS) / max(SharedData::iblSettings.ReflectionFallbackDistance, 1.0f));
 		}
 		float3 linSky = Color::Saturation(GetOutdoorIBL(1, rayDir), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
 		if (SharedData::iblSettings.ENBSkyFalloff)

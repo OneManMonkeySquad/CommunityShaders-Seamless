@@ -1363,7 +1363,7 @@ float3 SeamlessAmbientLighting(float3 normal, float3 position, bool inWorld, boo
 #	if defined(IBL)
 		// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
 		if (SharedData::SeamlessStreetShape(remote, room) && SharedData::SeamlessStreetIBL())
-			ambient = ImageBasedLighting::GetStreetDiffuseIBL(ambient, -normal);
+			ambient = ImageBasedLighting::GetStreetDiffuseIBL(ambient, -normal, position);
 #	endif
 	} else {
 		ambient = GetAmbientLighting(normal, position, inWorld, inReflection);

@@ -252,7 +252,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		if defined(IBL)
 	if (SeamlessStreetTrees()) {
 		if (SharedData::SeamlessStreetIBL())
-			directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal);
+			directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 	} else if (SharedData::iblSettings.EnableIBL) {
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 	}
