@@ -90,6 +90,7 @@ struct GrassShapeRegistration
 	GrassBucket* currentBucket = nullptr;
 	std::unordered_map<uint32_t, std::unique_ptr<GrassInstanceSlice>> chunks;
 	bool admitted = false;
+	bool seamlessCity = false;  // GrassBucketKey
 };
 
 /** @brief Matches the HLSL layout for one contiguous group of source instances. */

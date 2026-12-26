@@ -408,6 +408,8 @@ namespace GrassExtensions
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
+			// SeamlessSkyrim: grass of a merged space is masked and shaded as that space (RunGrass.hlsl).
+			globals::state->UpdateLightingShaderPermutation(pass);
 			func(shader, pass, renderFlags);
 			LegacyGraphicsCompatibility::BindLegacyGrassPerGeometryToPixelShader();
 			Feature::ForEachLoadedFeature(Feature::GetGrassMeshHookFeatures(), "OnGrassGeometrySetup", [&](Feature* feature) { feature->OnGrassGeometrySetup(pass ? pass->geometry : nullptr); }, false, false);

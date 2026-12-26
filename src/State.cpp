@@ -148,8 +148,13 @@ void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
 		return module ? reinterpret_cast<ShapeTag_t>(GetProcAddress(module, "SeamlessPortal_ShapeTag")) : nullptr;
 	}();
-	if (seamlessShapeTag)
-		permutationData.ExtraFeatureDescriptor |= (seamlessShapeTag(a_pass) << kSeamlessTagShift) & seamlessTag;
+	if (seamlessShapeTag) {
+		const uint32_t tag = seamlessShapeTag(a_pass);
+		permutationData.ExtraFeatureDescriptor |= (tag << kSeamlessTagShift) & seamlessTag;
+		// Not while a shadow map is drawn (bit 4), which may be the one to bind.
+		if (mergedSun.light && !(tag & 16) && !portalSharedDataActive)
+			globals::deferred->BindSunShadows((tag & 1) && ((tag >> 2) & 3) == 0);
+	}
 
 	auto* alphaProperty = a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get();
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&
@@ -270,6 +275,9 @@ void State::Draw(bool a_isCompute)
 	TracyZones::Count(TracyZones::Family::StateDraw);
 	CS_DRAW_ZONE("State::Draw");
 	UpdateGrassGpuPass();
+	// SeamlessSkyrim: the distant trees belong to both sides of a merged city gate and carry no tag.
+	if (mergedSunBound && currentShader && currentShader->shaderType.get() == RE::BSShader::Type::DistantTree)
+		globals::deferred->BindSunShadows(false);
 	if (globals::features::sceneManager.loaded)
 		globals::features::sceneManager.Update();
 

@@ -25,6 +25,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/VolumetricLighting.h"
+#include "Features/VolumetricShadows.h"
 #include "Features/Wind/Wind.h"
 #include "Utils/ActiveClusteredLighting.h"
 
@@ -262,6 +263,10 @@ void Deferred::SetupResources()
 		delete directionalShadowLights;
 		directionalShadowLights = new Buffer(sbDesc, nullptr, "Deferred::DirectionalShadowLights");
 		directionalShadowLights->CreateSRV(srvDesc);
+
+		delete mergedSunShadowLights;
+		mergedSunShadowLights = new Buffer(sbDesc, nullptr, "Deferred::MergedSunShadowLights");
+		mergedSunShadowLights->CreateSRV(srvDesc);
 	}
 }
 
@@ -797,9 +802,24 @@ void Deferred::CopyShadowLightData()
 		return;
 
 	UploadShadowLight(sunShadowLight, GetSunCascadeDepth());
+	globals::state->mergedSunBound = false;
+	if (auto* mergedSun = globals::state->mergedSun.light)
+		FillShadowLights(mergedSun, mergedSunShadowLights);
 }
 
-void Deferred::UploadShadowLight(RE::BSShadowDirectionalLight* sunShadowLight, ID3D11ShaderResourceView* a_shadowMaps)
+void Deferred::BindSunShadows(bool a_merged)
+{
+	auto& state = *globals::state;
+	if (a_merged == state.mergedSunBound)
+		return;
+	state.mergedSunBound = a_merged;
+	ID3D11ShaderResourceView* views[2]{ (a_merged ? mergedSunShadowLights : directionalShadowLights)->srv.get(), a_merged ? state.mergedSun.shadowMaps : GetSunCascadeDepth() };
+	globals::d3d::context->PSSetShaderResources(kDirectionalShadowLightsSlot, 2, views);
+	if (globals::features::volumetricShadows.loaded)
+		globals::features::volumetricShadows.SetShaderResources(globals::d3d::context);
+}
+
+void Deferred::FillShadowLights(RE::BSShadowDirectionalLight* sunShadowLight, Buffer* a_buffer)
 {
 	DirectionalShadowLightData dd{};
 	auto context = globals::d3d::context;
@@ -814,9 +834,15 @@ void Deferred::UploadShadowLight(RE::BSShadowDirectionalLight* sunShadowLight, I
 		SetShadowCascadeParameters(sunShadowLight->GetRuntimeData(), dd, *sunShadowLight);
 
 	D3D11_MAPPED_SUBRESOURCE mapped{};
-	DX::ThrowIfFailed(context->Map(directionalShadowLights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+	DX::ThrowIfFailed(context->Map(a_buffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
 	memcpy(mapped.pData, &dd, sizeof(DirectionalShadowLightData));
-	context->Unmap(directionalShadowLights->resource.get(), 0);
+	context->Unmap(a_buffer->resource.get(), 0);
+}
+
+void Deferred::UploadShadowLight(RE::BSShadowDirectionalLight* sunShadowLight, ID3D11ShaderResourceView* a_shadowMaps)
+{
+	auto context = globals::d3d::context;
+	FillShadowLights(sunShadowLight, directionalShadowLights);
 	directionalShadowDataFrame = globals::state->frameCount;
 
 	ID3D11ShaderResourceView* srv = directionalShadowLights->srv.get();

@@ -150,6 +150,8 @@ public:
 	void CopyShadowLightData();
 	/** @brief Uploads one shadow light's parameters to t98 and its cascades to t99 (SeamlessSkyrim: also a portal pass's own sun). */
 	void UploadShadowLight(RE::BSShadowDirectionalLight* a_light, ID3D11ShaderResourceView* a_shadowMaps);
+	/** @brief SeamlessSkyrim: binds the sun's shadows of a merged city gate's other side (State::mergedSun) or the world's (t98, t99, t18). */
+	void BindSunShadows(bool a_merged);
 
 	/** @brief Pixel shader slot of the directional shadow structured buffer written by CopyShadowLightData. */
 	static constexpr uint32_t kDirectionalShadowLightsSlot = 98;
@@ -186,6 +188,7 @@ public:
 
 	// Directional shadow structured buffer (t98): cascade splits and projections.
 	Buffer* directionalShadowLights = nullptr;
+	Buffer* mergedSunShadowLights = nullptr;  // SeamlessSkyrim: State::mergedSun's
 
 	bool deferredPass = false;
 
@@ -203,6 +206,7 @@ private:
 
 	template <typename T>
 	void SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd, const RE::BSShadowDirectionalLight& sun);
+	void FillShadowLights(RE::BSShadowDirectionalLight* a_light, Buffer* a_buffer);
 
 public:
 	struct Hooks

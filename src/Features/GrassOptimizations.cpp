@@ -601,6 +601,29 @@ void GrassOptimizations::OnGrassMeshLoaded(RE::BSMultiStreamInstanceTriShape* sh
 		bucketStore.RegisterModel(shape, modelPath);
 }
 
+bool GrassOptimizations::SeamlessMergedGrass(const RE::BSGeometry* shape)
+{
+	using MergedGrass_t = bool (*)(const RE::BSGeometry*);
+	static const MergedGrass_t mergedGrass = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<MergedGrass_t>(GetProcAddress(module, "SeamlessPortal_MergedGrass")) : nullptr;
+	}();
+	return mergedGrass && mergedGrass(shape);
+}
+
+static void CullSeamlessMergedGrass(RE::NiNode* node, RE::NiCullingProcess* process, std::int32_t alphaGroupIndex)
+{
+	for (auto& child : node->GetChildren()) {
+		if (!child)
+			continue;
+		// No Grass In Objects hangs its shapes in nodes of its own.
+		if (auto* below = child->AsNode())
+			CullSeamlessMergedGrass(below, process, alphaGroupIndex);
+		else if (GrassOptimizations::SeamlessMergedGrass(child->AsGeometry()))
+			child->Cull(process, alphaGroupIndex);
+	}
+}
+
 void GrassOptimizations::Hooks::NiNode_OnVisible::thunk(RE::NiNode* This, RE::NiCullingProcess* process, std::int32_t alphaGroupIndex)
 {
 	auto& self = globals::features::grassOptimizations;
@@ -625,6 +648,11 @@ void GrassOptimizations::Hooks::NiNode_OnVisible::thunk(RE::NiNode* This, RE::Ni
 		for (const auto& group : snapshot->proxyGroups)
 			process->AppendVirtual(*group.proxy, alphaGroupIndex);
 	}
+
+	// SeamlessSkyrim moves the shapes of a space merged in behind a door, which the buckets, made of
+	// the instances' places in the world, don't follow.
+	if (queueOptimized)
+		CullSeamlessMergedGrass(This, process, alphaGroupIndex);
 }
 
 void GrassOptimizations::Hooks::BSGrassShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* a2, std::uint32_t flags)

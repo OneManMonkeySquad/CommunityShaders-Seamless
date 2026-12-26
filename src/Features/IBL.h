@@ -147,9 +147,8 @@ private:
 	UINT clearedFaces = 0;
 	UINT validFaces = 0;
 	std::optional<uint32_t> lastRadianceRequestFrame;
-	// SeamlessSkyrim: walked out of an interior, the street keeps the IBL it was lit with from
-	// inside (outdoorIBLTexture) until the cubemaps it is worked out from show the outdoors.
-	bool lastPrepassInterior = false;
+	// SeamlessSkyrim: walked out of an interior or through a city's gate, the world keeps the IBL it was
+	// lit with before (outdoorIBLTexture) until the cubemaps it is worked out from show the new place.
 	bool seamlessHold = false;
 	uint seamlessHoldFrames = 0;
 	// SeamlessSkyrim: DiffuseIBLCS blends the fresh IBL with these (its HeldIBL), all of it while held,

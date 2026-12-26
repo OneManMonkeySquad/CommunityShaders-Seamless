@@ -97,6 +97,9 @@ public:
 	/** @brief Sets up the native or optimized path and reports which path owns the pass. */
 	GrassPassSetup SetupGrassPass(RE::BSShader* shader, RE::BSRenderPass* pass);
 
+	// SeamlessSkyrim: whether a grass shape is of a space merged in behind a door.
+	static bool SeamlessMergedGrass(const RE::BSGeometry* shape);
+
 private:
 	/** @brief Lazily compiles the culling shader. */
 	ID3D11ComputeShader* GetCullCS();

@@ -76,6 +76,8 @@ public:
 	void Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps);
 	/** @brief SeamlessSkyrim: the world's VSM again after a portal pass built its own into the same textures. */
 	void RestoreWorld();
+	/** @brief SeamlessSkyrim: the VSM of a merged city gate's other side (State::mergedSun), into textures of its own. */
+	void BuildMergedSun();
 
 	/**
 	 * @brief Binds the shared VSM shadow map for a draw that runs with isolated context state.
@@ -98,5 +100,14 @@ public:
 	virtual void PostPostLoad() override;
 
 private:
+	// SeamlessSkyrim: as the members of the same names, for BuildMergedSun.
+	struct ShadowCopy
+	{
+		ID3D11Texture2D *copy = nullptr, *blurTemp = nullptr;
+		ID3D11ShaderResourceView *srv = nullptr, *mip0SRV = nullptr, *mip1SRV = nullptr, *blurMip0SRV = nullptr, *blurMip1SRV = nullptr;
+		ID3D11UnorderedAccessView *mip0UAV = nullptr, *mip1UAV = nullptr, *blurMip0UAV = nullptr, *blurMip1UAV = nullptr;
+	} mergedSunCopy;
+	void ExchangeCopy(ShadowCopy& a_copy);
+
 	static void SetSharedShadowMapSRV(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_srv);
 };

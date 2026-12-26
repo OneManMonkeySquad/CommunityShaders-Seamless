@@ -19,6 +19,11 @@ struct WaterReflectionCubemapFix : EngineFix
 	/** @brief Return true when a water camera starts a capture at a distant origin. */
 	static bool UpdateCaptureOrigin(const RE::NiAVObject* camera);
 
+	/** @brief SeamlessSkyrim: the next change of scene is a walk through a doorway, not a loading screen. The
+	 *  cubemap keeps what it shows until its faces are drawn again, one a frame: cleared, whatever
+	 *  mirrors the sky (a city gate's metal leaf) was black for those six frames. */
+	static inline bool seamlessKeep = false;
+
 private:
 	static void ResetCubemapOnSceneChange();
 	/** @brief Renders the reflection cubemap on sky-lit exterior frames where no water reflection rendered it. */

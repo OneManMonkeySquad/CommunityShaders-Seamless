@@ -63,6 +63,9 @@ void VolumetricShadows::CopyShadowLightData()
 		return;
 	}
 
+	if (globals::state->mergedSun.light)
+		BuildMergedSun();  // first: each build binds its own
+
 	auto& depthStencils = globals::game::renderer->GetDepthStencilData().depthStencils;
 	Build(Util::AsReal(depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV),
 		Util::AsReal(depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM].depthSRV));
@@ -72,6 +75,29 @@ void VolumetricShadows::RestoreWorld()
 {
 	// The world's maps are still in the engine's targets: a portal pass draws into its own.
 	CopyShadowLightData();
+}
+
+void VolumetricShadows::ExchangeCopy(ShadowCopy& a_copy)
+{
+	std::swap(shadowCopyTexture, a_copy.copy);
+	std::swap(shadowCopySRV, a_copy.srv);
+	std::swap(shadowCopyMip0SRV, a_copy.mip0SRV);
+	std::swap(shadowCopyMip1SRV, a_copy.mip1SRV);
+	std::swap(shadowCopyMip0UAV, a_copy.mip0UAV);
+	std::swap(shadowCopyMip1UAV, a_copy.mip1UAV);
+	std::swap(shadowBlurTempTexture, a_copy.blurTemp);
+	std::swap(shadowBlurTempMip0SRV, a_copy.blurMip0SRV);
+	std::swap(shadowBlurTempMip1SRV, a_copy.blurMip1SRV);
+	std::swap(shadowBlurTempMip0UAV, a_copy.blurMip0UAV);
+	std::swap(shadowBlurTempMip1UAV, a_copy.blurMip1UAV);
+}
+
+void VolumetricShadows::BuildMergedSun()
+{
+	const auto& sun = globals::state->mergedSun;
+	ExchangeCopy(mergedSunCopy);
+	Build(sun.shadowMaps, sun.volumetricShadowMaps);
+	ExchangeCopy(mergedSunCopy);
 }
 
 void VolumetricShadows::Build(ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps)
@@ -352,7 +378,8 @@ void VolumetricShadows::SetShaderResources(ID3D11DeviceContext* a_context)
 		directionalShadowsLatched = globals::state->HasDirectionalShadows();
 		directionalShadowsFrame = frame;
 	}
-	ID3D11ShaderResourceView* srv = directionalShadowsLatched ? shadowCopySRV : nullptr;
+	auto* copy = globals::state->mergedSunBound ? mergedSunCopy.srv : shadowCopySRV;
+	ID3D11ShaderResourceView* srv = directionalShadowsLatched ? copy : nullptr;
 	if (srv == boundSharedShadowSRV && frame == boundSharedShadowFrame)
 		return;
 	SetSharedShadowMapSRV(a_context, srv);

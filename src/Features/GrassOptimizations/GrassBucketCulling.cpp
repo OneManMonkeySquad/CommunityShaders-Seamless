@@ -126,6 +126,9 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& v
 			const auto* texture = bucket.drawResources.diffuseTexture.get();
 			if (!bucket.totalInstances || !bucket.uploadedSlices || !texture || !texture->rendererTexture)
 				continue;
+			// SeamlessSkyrim: drawn from its own shapes (NiNode_OnVisible).
+			if (SeamlessMergedGrass(bucket.slices.front()->owner->native))
+				continue;
 
 			bucketStore.PrepareBucket(bucket);
 			CullBucketStereoSlices(bucket, frustumSoAs, eyeCount, cameraPosition);

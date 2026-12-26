@@ -153,6 +153,7 @@ struct GrassBucketKey
 	uint64_t vertexDesc = 0;
 	GrassMaterialKey material;
 	GrassDrawParams draw;
+	bool seamlessCity = false;  // SeamlessSkyrim: a city's own grass, never in one bucket with the land's outside
 	bool operator==(const GrassBucketKey&) const = default;
 };
 
@@ -198,6 +199,7 @@ struct GrassBucketKeyHash
 			combine(value);
 
 		combine(k.draw.modelRadius);
+		combine(k.seamlessCity);
 
 		return hash;
 	}

@@ -1,6 +1,7 @@
 #include "BuildInfo.h"
 #include "Compatibility.h"
 #include "Deferred.h"
+#include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
@@ -121,6 +122,16 @@ extern "C" DLLEXPORT void SeamlessPortal_SetPortalShadows(RE::BSShadowDirectiona
 {
 	if (globals::state) {
 		globals::state->portalShadows = { a_light, a_shadowMaps, a_volumetricShadowMaps };
+	}
+}
+
+// SeamlessSkyrim: the sun's shadows of a city gate's other side merged into the world (room 0),
+// drawn before this frame's view of the world, as for SeamlessPortal_SetPortalShadows; a_light
+// nullptr = none.
+extern "C" DLLEXPORT void SeamlessPortal_SetMergedSun(RE::BSShadowDirectionalLight* a_light, ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps)
+{
+	if (globals::state) {
+		globals::state->mergedSun = { a_light, a_shadowMaps, a_volumetricShadowMaps };
 	}
 }
 
@@ -275,12 +286,23 @@ extern "C" DLLEXPORT void SeamlessPortal_SpaceChanged()
 	cubemaps.capturesSinceReset = 0;
 	cubemaps.nextTask = DynamicCubemaps::NextTask::kCaptureInferAndIrradianceA;
 	globals::features::ibl.seamlessSpaceChanged = true;
+	WaterReflectionCubemapFix::seamlessKeep = true;
 	// The first frame had the old space's sun shadows, and none of the new one's shadow casting lights.
 	ShadowCasterManager::DrainSessionReset();
 	// Whether the room has sun is read after the frame's shadow maps are culled: the first ones had the
 	// windows' openings shut, and no sunlight on the floor.
 	if (globals::features::interiorSun.loaded)
 		globals::features::interiorSun.EarlyPrepass();
+}
+
+// SeamlessSkyrim carried the player through a city gate whose other side was merged: the same sky and
+// the same surroundings, so of SpaceChanged only the lights with shadows, which are other lights now,
+// and IBL's hold: the reflections it is worked out of show another distant land.
+extern "C" DLLEXPORT void SeamlessPortal_GateCrossed()
+{
+	globals::features::ibl.seamlessSpaceChanged = true;
+	WaterReflectionCubemapFix::seamlessKeep = true;
+	ShadowCasterManager::DrainSessionReset();
 }
 
 // Whether the first frame drawn in a new space is lit as the next ones: SeamlessSkyrim shows the one

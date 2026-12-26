@@ -34,6 +34,17 @@ GrassBucketStore::~GrassBucketStore()
 	activeShapes.clear();
 }
 
+// SeamlessSkyrim: whether the grass shape this thread is making is a city's own.
+static bool SeamlessCityGrass()
+{
+	using CityGrass_t = bool (*)();
+	static const CityGrass_t cityGrass = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<CityGrass_t>(GetProcAddress(module, "SeamlessPortal_CityGrass")) : nullptr;
+	}();
+	return cityGrass && cityGrass();
+}
+
 void GrassBucketStore::RegisterModel(RE::BSMultiStreamInstanceTriShape* shape, const char* modelPath)
 {
 	if (!shape || !modelPath || !*modelPath)
@@ -46,6 +57,7 @@ void GrassBucketStore::RegisterModel(RE::BSMultiStreamInstanceTriShape* shape, c
 	auto registration = std::make_shared<GrassShapeRegistration>();
 	registration->native = shape;
 	registration->mesh = &mesh;
+	registration->seamlessCity = SeamlessCityGrass();
 	registration->geometry.reset(static_cast<RE::BSMultiStreamInstanceTriShape*>(shape->Clone()));
 
 	if (!registration->geometry)
@@ -139,6 +151,7 @@ void GrassBucketStore::CaptureEngineGroup(const std::shared_ptr<GrassShapeRegist
 	capture->slice.owner = registration.get();
 	capture->slice.engineGroup = engineGroup;
 	capture->drawResources.key.mesh = registration->mesh;
+	capture->drawResources.key.seamlessCity = registration->seamlessCity;
 	const auto* data = static_cast<const uint8_t*>(vertexBuffer->m_data);
 	capture->sourceData.assign(data, data + (size_t)group->instanceCount * kGrassStride);
 

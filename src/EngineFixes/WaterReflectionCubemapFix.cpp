@@ -46,6 +46,7 @@ void WaterReflectionCubemapFix::ResetCubemapOnSceneChange()
 	const auto context = globals::d3d::context;
 	if (!tes || !renderer || !context)
 		return;
+	const bool keep = std::exchange(seamlessKeep, false);
 
 	const auto interiorCell = tes->interiorCell;
 	const auto worldSpace = interiorCell ? nullptr : tes->GetRuntimeData2().worldSpace;
@@ -60,11 +61,13 @@ void WaterReflectionCubemapFix::ResetCubemapOnSceneChange()
 		if (!rtv)
 			return;
 
-	const float clear[4]{};
-	for (auto* rtv : reflections.cubeSideRTV)
-		context->ClearRenderTargetView(Util::AsReal(rtv), clear);
+	if (!keep) {
+		const float clear[4]{};
+		for (auto* rtv : reflections.cubeSideRTV)
+			context->ClearRenderTargetView(Util::AsReal(rtv), clear);
 
-	captureCell = nullptr;
+		captureCell = nullptr;
+	}
 	previousInteriorCell = interiorCell;
 	previousWorldSpace = worldSpace;
 	initialized = true;
