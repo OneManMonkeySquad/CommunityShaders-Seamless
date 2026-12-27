@@ -229,19 +229,19 @@ void IBL::Prepass()
 	// light it had there until the environment cubemap has been captured outdoors twice (at most 60
 	// frames): the IBL of the last time outdoors, or none after loading a game indoors
 	// (GetCommonBufferData). Then the fresh one fades in: taken over in one frame, the street's light
-	// jumped some steps after the door.
+	// jumped some steps after the door. The same through a city's gate: each worldspace has its own
+	// distant land, and Markarth's lies in the mountain's shade where Tamriel's is sunlit. There the
+	// environment cubemap is kept, and the hold is for the reflections' six faces, drawn one a frame.
 	{
-		const bool interior = Util::IsInterior();
 		if (seamlessSpaceChanged.exchange(false)) {
-			seamlessHold = lastPrepassInterior && !interior;
+			seamlessHold = !Util::IsInterior();
 			seamlessHoldFrames = 0;
 			seamlessFade = 0.0f;
 			if (seamlessHold)
 				BeginSeamlessHold();
 		}
-		lastPrepassInterior = interior;
-		constexpr uint kMaxHoldFrames = 60;
-		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames || globals::features::dynamicCubemaps.capturesSinceReset >= 2))
+		constexpr uint kFaceFrames = 7, kMaxHoldFrames = 60;
+		if (seamlessHold && (++seamlessHoldFrames > kMaxHoldFrames || (seamlessHoldFrames > kFaceFrames && globals::features::dynamicCubemaps.capturesSinceReset >= 2)))
 			seamlessHold = false;
 	}
 

@@ -1,4 +1,5 @@
 #include "VolumetricShadows.h"
+#include "Deferred.h"
 
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -93,9 +94,41 @@ void VolumetricShadows::CopyShadowLightData()
 	auto& esramDepthStencil = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM];
 	// The engine's own view, alive with its target; not held.
 	worldShadowMaps = view;
+	if (globals::state->mergedSun.light) {
+		globals::deferred->BindSunShadows(false);
+		BuildMergedSun();  // first: each build binds its own
+	}
 	Build(view, REX::W32::AsReal(esramDepthStencil.depthSRV));
 	if (view)
 		view->Release();
+}
+
+void VolumetricShadows::ExchangeCopy(ShadowCopy& a_copy)
+{
+	std::swap(shadowCopyTexture, a_copy.copy);
+	std::swap(shadowCopySRV, a_copy.srv);
+	std::swap(shadowCopyMip0SRV, a_copy.mip0SRV);
+	std::swap(shadowCopyMip1SRV, a_copy.mip1SRV);
+	std::swap(shadowCopyMip0UAV, a_copy.mip0UAV);
+	std::swap(shadowCopyMip1UAV, a_copy.mip1UAV);
+	std::swap(shadowBlurTempTexture, a_copy.blurTemp);
+	std::swap(shadowBlurTempMip0SRV, a_copy.blurMip0SRV);
+	std::swap(shadowBlurTempMip1SRV, a_copy.blurMip1SRV);
+	std::swap(shadowBlurTempMip0UAV, a_copy.blurMip0UAV);
+	std::swap(shadowBlurTempMip1UAV, a_copy.blurMip1UAV);
+}
+
+void VolumetricShadows::BuildMergedSun()
+{
+	const auto& sun = globals::state->mergedSun;
+	ExchangeCopy(mergedSunCopy);
+	Build(sun.shadowMaps, sun.volumetricShadowMaps);
+	ExchangeCopy(mergedSunCopy);
+}
+
+void VolumetricShadows::BindSunShadows(bool a_merged)
+{
+	SetSharedShadowMapSRV(globals::d3d::context, !globals::state->HasDirectionalShadows() ? nullptr : a_merged ? mergedSunCopy.srv : shadowCopySRV);
 }
 
 void VolumetricShadows::RestoreWorld()

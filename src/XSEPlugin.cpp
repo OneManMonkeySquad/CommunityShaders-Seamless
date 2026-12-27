@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
@@ -118,6 +119,23 @@ SKSE_EXPORT void SeamlessPortal_SetPortalShadows(RE::BSShadowDirectionalLight* a
 	if (globals::state) {
 		globals::state->portalShadows = { a_light, a_shadowMaps, a_volumetricShadowMaps };
 	}
+}
+
+// SeamlessSkyrim: the sun's shadows of a city gate's other side merged into the world (room 0),
+// drawn before this frame's view of the world, as for SeamlessPortal_SetPortalShadows; a_light
+// nullptr = none.
+SKSE_EXPORT void SeamlessPortal_SetMergedSun(RE::BSShadowDirectionalLight* a_light, ID3D11ShaderResourceView* a_shadowMaps, ID3D11ShaderResourceView* a_volumetricShadowMaps)
+{
+	if (globals::state) {
+		globals::state->mergedSun = { a_light, a_shadowMaps, a_volumetricShadowMaps };
+	}
+}
+
+// The shaders take the sun's sharp shadow from the engine's screen-space mask, not from the shadow maps:
+// SeamlessSkyrim then shades the merged side of a city gate in that mask with its own maps.
+SKSE_EXPORT bool SeamlessPortal_SunFromMask()
+{
+	return true;
 }
 
 // The direction toward the sun outdoors at a_hour as Sky Sync turns it, from the sun's position
@@ -289,6 +307,15 @@ SKSE_EXPORT void SeamlessPortal_SpaceChanged()
 	cubemaps.capturesSinceReset = 0;
 	cubemaps.nextTask = DynamicCubemaps::NextTask::kCaptureInferAndIrradianceA;
 	globals::features::ibl.seamlessSpaceChanged = true;
+}
+
+// SeamlessSkyrim carried the player through a city gate whose other side was merged: the same sky and
+// the same surroundings, so of SpaceChanged only IBL's hold: the reflections it is worked out of show
+// another distant land.
+SKSE_EXPORT void SeamlessPortal_GateCrossed()
+{
+	globals::features::ibl.seamlessSpaceChanged = true;
+	WaterReflectionCubemapFix::seamlessKeep = true;
 }
 
 SKSE_EXPORT void SeamlessPortal_EndPass()

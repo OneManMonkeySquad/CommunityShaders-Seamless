@@ -581,9 +581,17 @@ public:
 		ID3D11ShaderResourceView*     volumetricShadowMaps = nullptr;  // as kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM
 	} portalShadows;
 	bool         portalShadowsBound = false;
+	// SeamlessSkyrim: the sun's shadows of a city gate's other side merged into the world
+	// (SeamlessPortal_SetMergedSun), for its shapes: a gate is always room 0. Each side's sun is shaded by its own
+	// things only: a city's land holds a low-detail copy of the city, which shaded the real one.
+	PortalShadows mergedSun;
+	bool         mergedSunBound = false;  // its soft shadows are bound now, not the world's (Deferred::BindSunShadows)
 	// SeamlessSkyrim: the near and far distance of the camera the next portal passes draw with
 	// (SeamlessPortal_SetPortalCamera); far 0: the world camera's.
 	float2       portalDepthRange{};
+	// SeamlessSkyrim draws the sun's shadow mask once more, with mergedSun's shadow maps: they aren't the
+	// ones the features take for the world's as its mask is drawn.
+	bool         DrawsMergedSunMask() const;
 	void         BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior);
 	void         EndPortalSharedData();
 

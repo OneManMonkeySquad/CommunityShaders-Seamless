@@ -127,8 +127,12 @@ void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
 		return module ? reinterpret_cast<ShapeTag_t>(GetProcAddress(module, "SeamlessPortal_ShapeTag")) : nullptr;
 	}();
-	if (seamlessShapeTag)
-		permutationData.ExtraShaderDescriptor |= (seamlessShapeTag(a_pass) << kSeamlessTagShift) & seamlessTag;
+	if (seamlessShapeTag) {
+		const uint32_t tag = seamlessShapeTag(a_pass);
+		permutationData.ExtraShaderDescriptor |= (tag << kSeamlessTagShift) & seamlessTag;
+		if (mergedSun.light && !(tag & 16) && !portalSharedDataActive)
+			globals::deferred->BindSunShadows((tag & 1) && ((tag >> 2) & 3) == 0);
+	}
 
 	using enum RE::BSShaderProperty::EShaderPropertyFlag;
 	// Decals lie on another surface, so a two-sided one is not a free-standing card.
@@ -269,7 +273,7 @@ void State::Draw(bool a_isCompute)
 
 		if (currentShader && updateShader) {
 			if (currentShader->shaderType.get() == RE::BSShader::Type::Utility) {
-				if (currentPixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmask)) {
+				if ((currentPixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmask)) && !DrawsMergedSunMask()) {
 					if (volumetricShadows.loaded)
 						volumetricShadows.CopyShadowLightData();
 					globals::deferred->CaptureDirectionalShadowMap();
@@ -344,6 +348,15 @@ void State::Debug()
 		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, permutationData.PixelShaderDescriptor)));
 		EndPerfEvent();
 	}
+}
+
+bool State::DrawsMergedSunMask() const
+{
+	if (!mergedSun.light)
+		return false;
+	winrt::com_ptr<ID3D11ShaderResourceView> shadowMaps;
+	globals::d3d::context->PSGetShaderResources(4, 1, shadowMaps.put());
+	return shadowMaps.get() == mergedSun.shadowMaps;
 }
 
 State::TonemapOwner State::GetTonemapOwner()

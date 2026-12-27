@@ -96,9 +96,8 @@ public:
 	/** @brief SeamlessSkyrim: the player was carried into another space without a loading screen
 	 *  (SeamlessPortal_SpaceChanged); consumed by the next Prepass. */
 	std::atomic<bool> seamlessSpaceChanged = false;
-	// SeamlessSkyrim: walked out of an interior, the street keeps the IBL it was lit with from
+	// SeamlessSkyrim: walked out of an interior or through a city's gate, the world keeps the IBL it was lit with from
 	// inside until the environment cubemap it is worked out from shows the outdoors.
-	bool lastPrepassInterior = false;
 	bool seamlessHold = false;
 	uint seamlessHoldFrames = 0;
 	// SeamlessSkyrim: DiffuseIBLCS blends the fresh IBL with these (its HeldIBL), all of it while held,
