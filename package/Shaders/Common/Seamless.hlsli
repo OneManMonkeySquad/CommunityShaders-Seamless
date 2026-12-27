@@ -267,17 +267,15 @@ bool SeamlessRoomFog(float3 positionCameraRelative, out float3 color, out float 
 	// The street merged into an interior is fogged as outdoors all the way (SeamlessRemoteFog).
 	if (room < 0 || (room == 0 && SeamlessParams().w > 0))
 		return false;
-	// Through a city gate, past where the portal pass draws, the world is its own again
-	// (SeamlessSeenRoom) and fogged as the frame. Fogged as a room by the air up to the gate only,
-	// the mountains through Whiterun's gate stood clear of the haze once a room had been merged
-	// beside it.
-	if (room == 0 && SeamlessParams().y > 0 &&
-		dot(positionCameraRelative - (SeamlessDoorCenter(0).xyz - SEAMLESS_CAMERA_POS_ADJUST.xyz), SeamlessDoorPlane(0).xyz) > SeamlessParams().y)
+	// A space without a fog of its own is fogged as the frame: the other side of a city gate, one
+	// air with this side. Fogged as a room, by the air up to the gate only, the mountains through
+	// Whiterun's and Solitude's gates stood clear of the haze once a room had been merged beside them.
+	if (SeamlessRemoteFogNear(room).w <= 0)
 		return false;
 	float distance = length(positionCameraRelative);
 	float front = SeamlessFogAmount(SeamlessFrontFogParam(), distance * along);
 	float3 frontColor = lerp(SeamlessFrontFogNear().xyz, SeamlessFrontFogFar().xyz, front);
-	float behind = SeamlessRemoteFogNear(room).w > 0 ? SeamlessFogAmount(SeamlessRemoteFogParam(room), distance * (1 - along)) : 0;
+	float behind = SeamlessFogAmount(SeamlessRemoteFogParam(room), distance * (1 - along));
 	float3 behindColor = lerp(SeamlessRemoteFogNear(room).xyz, SeamlessRemoteFogFar(room).xyz, behind);
 	// The room's fog, then the street's over it, as one.
 	amount = 1 - (1 - behind) * (1 - front);
