@@ -26,13 +26,19 @@ float3 ReconstructWorld(uint2 pixel, uint2 size, float depth)
 	return position.xyz / position.w;
 }
 
+// SeamlessSkyrim: the camera over the ground its pages are kept by, the merged street's when indoors.
+float2 CameraGround()
+{
+	return SeamlessGround::Position(FrameBuffer::CameraPosAdjust.xyz).xy;
+}
+
 void Request(float2 worldXY, uint mip)
 {
 	const float pageUnits = EM_VT_PAGE_TEXELS * EM_VT_TEXEL0 * (float)(1u << mip);
 	const int2 page = (int2)floor(worldXY / pageUnits);
 	// The CPU decodes the wrapped bit against this mip's 64-page window (REQUEST_ORIGINS): a page outside it would
 	// decode as the page 64 over, on the other side of the camera.
-	const int2 origin = (int2)floor(FrameBuffer::CameraPosAdjust.xy / pageUnits) - 32;
+	const int2 origin = (int2)floor(CameraGround() / pageUnits) - 32;
 	if (any(page < origin) || any(page >= origin + 64))
 		return;
 	const uint bit = (uint)(page.y & 63) * 64 + (uint)(page.x & 63);
@@ -40,7 +46,7 @@ void Request(float2 worldXY, uint mip)
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
-	const float2 camera = FrameBuffer::CameraPosAdjust.xy;
+	const float2 camera = CameraGround();
 
 	if (all(dispatchID == 0)) {
 		const int2 cameraPage = (int2)floor(camera / (EM_VT_PAGE_TEXELS * EM_VT_TEXEL0));
@@ -70,7 +76,10 @@ void Request(float2 worldXY, uint mip)
 	const float3 position = ReconstructWorld(pixel, size, depth);
 	if (dot(position, position) > MAX_DISTANCE * MAX_DISTANCE)
 		return;
-	const float2 worldXY = position.xy + camera;
+	// SeamlessSkyrim: indoors only the merged street has ground.
+	if (SeamlessGround::Moved() && SharedData::SeamlessSeenRoom(position) != 0)
+		return;
+	const float2 worldXY = SeamlessGround::Position(position + FrameBuffer::CameraPosAdjust.xyz).xy;
 	const float2 dx = ReconstructWorld(pixel + uint2(1, 0), size, depthX).xy - position.xy;
 	const float2 dy = ReconstructWorld(pixel + uint2(0, 1), size, depthY).xy - position.xy;
 

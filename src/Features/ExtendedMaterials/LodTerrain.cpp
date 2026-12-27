@@ -5,6 +5,7 @@
 
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "Features/ExtendedMaterials.h"
+#include "Features/PhysicalSky.h"
 #include "State.h"
 #include "TruePBR.h"
 #include "Util.h"
@@ -351,8 +352,11 @@ RE::TESWorldSpace* LodTerrain::CurrentLandWorldSpace()
 {
 	auto* player = RE::PlayerCharacter::GetSingleton();
 	auto* parentCell = player ? player->GetParentCell() : nullptr;
-	if (!parentCell || parentCell->IsInteriorCell())
+	if (!parentCell)
 		return nullptr;
+	// SeamlessSkyrim: indoors, the street merged into the interior has land.
+	if (parentCell->IsInteriorCell())
+		return Util::GetLandDataWorldspace(globals::features::physicalSky.seamlessStreet.worldspace);
 	auto* tes = RE::TES::GetSingleton();
 	return tes ? Util::GetLandDataWorldspace(tes->GetRuntimeData2().worldSpace) : nullptr;
 }
@@ -418,7 +422,9 @@ void LodTerrain::Update()
 		return;
 
 	RE::TESWorldSpace* current = CurrentLandWorldSpace();
-	if (std::exchange(resetRequested, false) || current != worldSpace) {
+	// SeamlessSkyrim: indoors the last world's data stays, unread: mostly the player walks back out to the same land, and
+	// clearing it held up the frame that carried them through the door by 10 ms, both ways.
+	if (std::exchange(resetRequested, false) || (current && current != worldSpace)) {
 		worldSpace = current;
 		placed = false;
 		cells.clear();
@@ -433,8 +439,8 @@ void LodTerrain::Update()
 		Post(ResetRequest{ current });
 	}
 
-	if (worldSpace) {
-		const auto eye = Util::GetEyePosition();
+	if (current) {
+		const auto eye = globals::state->SeamlessGroundPosition(Util::GetEyePosition());
 		const int32_t eyeCell[2] = { static_cast<int32_t>(std::floor(eye.x / kCellUnits)), static_cast<int32_t>(std::floor(eye.y / kCellUnits)) };
 		if (!placed || std::abs(eyeCell[0] - (corner[0] + kCells / 2)) > kRecentreCells || std::abs(eyeCell[1] - (corner[1] + kCells / 2)) > kRecentreCells) {
 			corner[0] = eyeCell[0] - kCells / 2;
@@ -572,8 +578,10 @@ void LodTerrain::BindForLodLand(ID3D11DeviceContext* context)
 {
 	// Rewritten only when the camera offset or the snap changes: once a frame, plus reflection cameras.
 	const auto& eye = globals::game::frameBufferCached.GetCameraPosAdjust();
-	// The world map's Lighting variant never snaps, so its depth prepass must not either.
-	const float4 eyeAndSnap(eye.x, eye.y, eye.z, globals::state->isMapMenuOpen ? 0.0f : 1.0f);
+	// The world map's Lighting variant never snaps, so its depth prepass must not either. SeamlessSkyrim: nor the land
+	// beyond a street merged into an interior, drawn moved from where the heights are kept.
+	const bool snaps = !globals::state->isMapMenuOpen && globals::state->seamlessStreetCells.empty();
+	const float4 eyeAndSnap(eye.x, eye.y, eye.z, snaps ? 1.0f : 0.0f);
 	if (cb && cbData.CameraPosAdjust != eyeAndSnap) {
 		cbData.CameraPosAdjust = eyeAndSnap;
 		cb->Update(cbData);

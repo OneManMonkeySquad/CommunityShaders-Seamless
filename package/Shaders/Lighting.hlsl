@@ -13,6 +13,7 @@
 #include "Common/Permutation.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/Shading.hlsli"
+#include "Common/SeamlessGround.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
 #include "Common/Triplanar.hlsli"
@@ -138,10 +139,10 @@ cbuffer VS_PerFrame : register(b12)
 {
 	row_major float3x3 ScreenProj : packoffset(c0);
 	row_major float4x4 ViewProj : packoffset(c8);
-#	if defined(SKINNED)
+#	if defined(SKINNED) || defined(EM_VT_BAKE)
 	float3 BonesPivot : packoffset(c40);
 	float3 PreviousBonesPivot : packoffset(c41);
-#	endif  // SKINNED
+#	endif  // SKINNED || EM_VT_BAKE
 };
 
 #	if defined(TREE_ANIM)
@@ -330,7 +331,9 @@ VS_OUTPUT main(VS_INPUT input)
 	// Extended Materials terrain virtual texture bake: the landscape seen from above, drawn into the
 	// scratch tile of the page being baked (VTBakeRect: xy tile minimum minus the camera, zw tile size,
 	// world units). Tile row 0 is the minimum y, as TerrainVTLodBake.ps.hlsl and TerrainVT::Sample read it.
-	const float2 tileUV = (worldPosition.xy - VTBakeRect.xy) * rcp(VTBakeRect.zw);
+	// SeamlessSkyrim: the land of a street merged into an interior bakes where its worldspace has it.
+	vsout.WorldPosition.xy = SeamlessGround::Position(worldPosition.xyz + BonesPivot).xy - BonesPivot.xy;
+	const float2 tileUV = (vsout.WorldPosition.xy - VTBakeRect.xy) * rcp(VTBakeRect.zw);
 	vsout.Position = float4(tileUV.x * 2.0 - 1.0, 1.0 - tileUV.y * 2.0, 0.5, 1.0);
 #	endif
 
@@ -2424,9 +2427,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float2 groundDX = ddx(input.WorldPosition.xy) + groundFold * ddx(input.WorldPosition.z);
 	const float2 groundDY = ddy(input.WorldPosition.xy) + groundFold * ddy(input.WorldPosition.z);
 	// Menu models are not placed in the world, so CameraPosAdjust gives them no absolute position to find the ground with.
-	[branch] if ((inWorld || inReflection) && SharedData::terrainBlendingSettings.Enabled && (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TerrainNoBlend) == 0)
+	// SeamlessSkyrim: with a street merged into an interior the ground is the street's alone, where its worldspace has it.
+	const bool seamlessNoGround = SeamlessGround::Moved() && !(SeamlessShapeRemote && SeamlessShapeRoom == 0);
+	[branch] if ((inWorld || inReflection) && !seamlessNoGround && SharedData::terrainBlendingSettings.Enabled && (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TerrainNoBlend) == 0)
 	{
-		const float3 absolutePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+		const float2 drawnXY = input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy;
+		const float3 absolutePosition = SeamlessGround::Position(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz);
 		float groundZ;
 		float3 groundNormal;
 		[branch] if (!LodTerrainHidden(absolutePosition.xy) && LodTerrainElevation(absolutePosition.xy, groundZ, groundNormal))
@@ -2434,13 +2440,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			// A face parallel to the ground meets it along its edges, not across its area: measured by height, a full
 			// band would cover a flat rock lying on the ground, so faces within ~8 degrees of the ground get a quarter of
 			// it. Embedded rocks meet the ground on shallow faces (20-30 degrees), which keep the full band.
-			const float band = EM_TERRAIN_OBJECT_BLEND * lerp(1.0, 0.25, smoothstep(0.95, 0.99, dot(surfaceNormal, groundNormal)));
+			const float band = EM_TERRAIN_OBJECT_BLEND * lerp(1.0, 0.25, smoothstep(0.95, 0.99, dot(float3(SeamlessGround::Direction(surfaceNormal.xy), surfaceNormal.z), groundNormal)));
 			const float height = absolutePosition.z - groundZ;
 			const float edgeNoise = Random::ValueNoise2D(absolutePosition.xy * (1.0 / 24.0)) * 0.67 + Random::ValueNoise2D(absolutePosition.xy * (1.0 / 6.0)) * 0.33;
 			const float aboveGround = height - (edgeNoise - 0.5) * band;
 			[branch] if (aboveGround < band)
 			{
-				const TerrainVT::Result ground = TerrainVT::Sample(absolutePosition.xy + groundFold * clamp(height, 0.0, band), groundDX, groundDY);
+				const TerrainVT::Result ground = TerrainVT::Sample(drawnXY + groundFold * clamp(height, 0.0, band), groundDX, groundDY);
 				// Height blend with the object's luminance against its local mean (a coarse mip) as height: bright relief
 				// stands above the ground and dark crevices fill first, so high-contrast surfaces keep their shapes.
 				const float localMean = Color::RGBToLuminance(TexColorSampler.SampleBias(SampColorSampler, diffuseUv, 6.0).rgb);
@@ -2461,7 +2467,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					// The page normal is tangent space on the land's basis (tangent +x, bitangent +y), rebuilt around the ground normal.
 					const float3 groundTangent = normalize(float3(1.0, 0.0, 0.0) - groundNormal * groundNormal.x);
 					const float2 detailXY = ground.normalGloss.xy * 2.0 - 1.0;
-					const float3 detail = groundTangent * detailXY.x + cross(groundNormal, groundTangent) * detailXY.y + groundNormal * sqrt(saturate(1.0 - dot(detailXY, detailXY)));
+					float3 detail = groundTangent * detailXY.x + cross(groundNormal, groundTangent) * detailXY.y + groundNormal * sqrt(saturate(1.0 - dot(detailXY, detailXY)));
+					detail.xy = SeamlessGround::DrawnDirection(detail.xy);
 					worldNormal = normalize(lerp(worldNormal, detail, blend));
 #		if defined(PBR_MATO)
 					baseWorldNormal = normalize(lerp(baseWorldNormal, detail, baseBlend));

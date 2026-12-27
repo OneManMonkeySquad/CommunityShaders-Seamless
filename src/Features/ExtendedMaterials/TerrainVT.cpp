@@ -184,8 +184,13 @@ void TerrainVT::Update()
 	if (!enabled)
 		return;
 
+	// SeamlessSkyrim: indoors the last world's pages stay. Without them the ground was blurred for the first
+	// frames after walking back out.
 	RE::TESWorldSpace* worldSpace = LodTerrain::CurrentLandWorldSpace();
-	if (worldSpace != lastWorldSpace) {
+	landInView = worldSpace != nullptr;
+	if (!landInView)
+		pending.clear();
+	if (worldSpace && worldSpace != lastWorldSpace) {
 		lastWorldSpace = worldSpace;
 		InvalidateAll();
 		// Feedback still in flight names the previous world's pages.
@@ -213,7 +218,7 @@ void TerrainVT::Update()
 void TerrainVT::DispatchFeedback(ID3D11ShaderResourceView* depth)
 {
 	// No land to page in an interior or outside the world.
-	if (!enabled || !depth || !lastWorldSpace || !FeedbackShaderReady())
+	if (!enabled || !depth || !landInView || !FeedbackShaderReady())
 		return;
 
 	winrt::com_ptr<ID3D11Resource> resource;
@@ -390,7 +395,7 @@ std::vector<TerrainVT::Page> TerrainVT::TakeBakes(const std::function<bool(const
 		return it != resident.end() && tiles[it->second].ready;
 	});
 
-	const auto eye = Util::GetEyePosition();
+	const auto eye = globals::state->SeamlessGroundPosition(Util::GetEyePosition());
 	const auto distance = [&](const Page& page) {
 		const auto rect = page.Rect();
 		const double dx = (rect.minX + rect.maxX) * 0.5 - eye.x;

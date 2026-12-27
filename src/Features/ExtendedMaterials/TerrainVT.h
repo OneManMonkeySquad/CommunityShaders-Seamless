@@ -217,5 +217,6 @@ private:
 	ReadbackSlot slots[3];
 
 	RE::TESWorldSpace* lastWorldSpace = nullptr;
+	bool landInView = false;  // SeamlessSkyrim: outdoors, or indoors with a street merged in
 	std::chrono::steady_clock::time_point lastCountersLog{};
 };
