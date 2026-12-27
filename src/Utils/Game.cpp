@@ -529,6 +529,14 @@ namespace Util
 
 	void ForEachGridCell(const std::function<void(RE::TESObjectCELL& cell, int32_t x, int32_t y)>& visit)
 	{
+		// SeamlessSkyrim: indoors, the cells of the street merged into the interior.
+		if (const auto& street = globals::state->seamlessStreetCells; !street.empty()) {
+			for (auto* cell : street) {
+				if (const auto* exterior = cell->GetCoordinates())
+					visit(*cell, exterior->cellX, exterior->cellY);
+			}
+			return;
+		}
 		const auto tes = globals::game::tes;
 		if (!tes || !tes->gridCells)
 			return;

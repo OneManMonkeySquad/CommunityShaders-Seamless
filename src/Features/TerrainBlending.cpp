@@ -480,7 +480,8 @@ void TerrainBlending::RenderTerrainBlendingPasses()
 		bakeRenderPasses.clear();
 		for (auto* passes : { &terrainRenderPasses, &farTerrainRenderPasses }) {
 			for (auto& renderPass : *passes) {
-				const auto& bound = renderPass.a_pass->geometry->worldBound;
+				auto bound = renderPass.a_pass->geometry->worldBound;
+				bound.center = globals::state->SeamlessGroundPosition(bound.center);
 				const uint64_t position = (static_cast<uint64_t>(std::bit_cast<uint32_t>(bound.center.x)) << 32) | std::bit_cast<uint32_t>(bound.center.y);
 				const uint64_t key = std::hash<const void*>{}(renderPass.a_pass->geometry) ^ (position * 0x9E3779B97F4A7C15ull);
 				bakePasses.push_back({ key, bound.center.x - bound.radius, bound.center.y - bound.radius, bound.center.x + bound.radius, bound.center.y + bound.radius });

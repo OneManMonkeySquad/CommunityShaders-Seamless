@@ -171,6 +171,13 @@ SKSE_EXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_worldspace, co
 	}
 }
 
+// The cells of that street, a_count of them; 0: none. The engine's grid of cells is empty indoors, and the
+// terrain virtual texture has to know which land the street's draws can cover.
+SKSE_EXPORT void SeamlessPortal_SetStreetCells(RE::TESObjectCELL* const* a_cells, int a_count)
+{
+	globals::state->seamlessStreetCells.assign(a_cells, a_cells + a_count);
+}
+
 // A colour Linear Lighting's sunlight override holds (working space, no sunlight scale) as the game's.
 // sunlightScale: what a light without the override gets on top.
 static RE::NiColor WorkingSunlightToGame(RE::NiColor color, float sunlightScale)

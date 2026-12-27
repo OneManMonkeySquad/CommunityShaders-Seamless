@@ -572,6 +572,10 @@ public:
 	// the shared data as it is: [0] for the world's passes, [1] for a portal pass.
 	float4       seamlessData[2][kSeamlessData]{};
 	bool         lastFeatureDataInWorld = false;
+	// SeamlessSkyrim: the cells of the street merged into the interior the player is in (SeamlessPortal_SetStreetCells),
+	// and where a point drawn there is in the street's worldspace (Common/SeamlessGround.hlsli).
+	std::vector<RE::TESObjectCELL*> seamlessStreetCells;
+	RE::NiPoint3                    SeamlessGroundPosition(const RE::NiPoint3& a_position) const;
 	// SeamlessSkyrim: the sun's shadows of the space the next portal pass draws, rendered by the
 	// plugin with that space's own shadow light into textures of its own (SeamlessPortal_SetPortalShadows).
 	struct PortalShadows

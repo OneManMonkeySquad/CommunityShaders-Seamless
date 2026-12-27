@@ -9,6 +9,8 @@
 #ifndef EM_TERRAIN_VT_HLSLI
 #define EM_TERRAIN_VT_HLSLI
 
+#include "Common/SeamlessGround.hlsli"
+
 #define EM_VT_MIPS 12
 #define EM_VT_PAGE_TEXELS 128
 #define EM_VT_BORDER 8
@@ -141,6 +143,10 @@ namespace TerrainVT
 	/// The finest resident page from mip `mip` up at `worldXY`; hit = false, fields zero, when none is.
 	Result SampleMip(float2 worldXY, float2 dx, float2 dy, uint mip)
 	{
+		// SeamlessSkyrim: the pages of a street merged into an interior are its worldspace's.
+		worldXY = SeamlessGround::Position(float3(worldXY, 0)).xy;
+		dx = SeamlessGround::Direction(dx);
+		dy = SeamlessGround::Direction(dy);
 		Result r;
 		r.albedo = 0;
 		r.normalGloss = 0;
@@ -231,6 +237,7 @@ namespace TerrainVT
 	/// Raw height at `worldXY` from mip `mip` alone (no mip blend), through the page cached in `cached`.
 	float SampleHeightAt(float2 worldXY, uint mip, inout HeightPage cached)
 	{
+		worldXY = SeamlessGround::Position(float3(worldXY, 0)).xy;
 		const int2 page = (int2)floor(worldXY / (EM_VT_PAGE_TEXELS * EM_VT_TEXEL0 * (float)(1u << mip)));
 		[branch] if (any(page != cached.page))
 		{
