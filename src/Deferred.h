@@ -97,6 +97,8 @@ public:
 	void CopyShadowLightData();
 	/** @brief Uploads one shadow light's parameters to t98 (SeamlessSkyrim: also a portal pass's own sun). */
 	void UploadShadowLight(RE::BSShadowDirectionalLight* a_light);
+	/** @brief SeamlessSkyrim: binds the sun's soft shadows of a merged city gate's other side (State::mergedSun) or the world's (t98, t18). */
+	void BindSunShadows(bool a_merged);
 
 	/** @brief Retains the engine's directional shadow array for later medium passes. */
 	void CaptureDirectionalShadowMap();
@@ -118,6 +120,7 @@ public:
 
 	// Directional shadow structured buffer (t98): cascade splits and projections.
 	Buffer* directionalShadowLights = nullptr;
+	Buffer* mergedSunShadowLights = nullptr;  // SeamlessSkyrim: State::mergedSun's
 
 	bool deferredPass = false;
 
@@ -129,6 +132,8 @@ public:
 	ID3D11SamplerState* pointSampler = nullptr;
 
 private:
+	void FillShadowLights(RE::BSShadowDirectionalLight* a_light, Buffer* a_buffer);
+
 	winrt::com_ptr<ID3D11ShaderResourceView> directionalShadowMap;
 	uint32_t directionalShadowMapFrame = UINT32_MAX;
 	uint32_t directionalShadowDataFrame = UINT32_MAX;

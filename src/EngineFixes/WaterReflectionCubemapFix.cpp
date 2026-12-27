@@ -52,9 +52,11 @@ void WaterReflectionCubemapFix::ResetCubemapOnSceneChange()
 		if (!rtv)
 			return;
 
-	const float clear[4]{};
-	for (auto* rtv : reflections.cubeSideRTV)
-		context->ClearRenderTargetView(REX::W32::AsReal(rtv), clear);
+	if (!std::exchange(seamlessKeep, false)) {
+		const float clear[4]{};
+		for (auto* rtv : reflections.cubeSideRTV)
+			context->ClearRenderTargetView(REX::W32::AsReal(rtv), clear);
+	}
 
 	previousInteriorCell = interiorCell;
 	previousWorldSpace = worldSpace;

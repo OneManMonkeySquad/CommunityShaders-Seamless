@@ -500,10 +500,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float3 seamlessPosition = SharedData::SeamlessPixelPosition(input.Position);
 	// Not through a city gate (room 0 as a gate): both sides share the weather. SeamlessSkyrim draws
 	// this same rain into the gate's picture (DrawMainPrecipitation), and where the picture shows
-	// no far side the world's sky shows through, rain included.
+	// no far side the world's sky shows through, rain included. With the gate merged it is tagged unmasked.
 	float seamlessAlong;
 	const bool seamlessThroughGate = SharedData::SeamlessParams().y > 0 && !seamlessMerged && SharedData::SeamlessDoorPassed(seamlessPosition, seamlessAlong) == 0;
-	if (!seamlessThroughGate && SharedData::SeamlessDoorClips(seamlessPosition, seamlessMerged, seamlessRoom))
+	if (!SeamlessShapeUnmasked && !seamlessThroughGate && SharedData::SeamlessDoorClips(seamlessPosition, seamlessMerged, seamlessRoom))
 		discard;
 	// Rain in the street merged into an interior is lit by the street's light, which the frame (lit
 	// as the interior) doesn't have; the interior's own lights don't reach it.

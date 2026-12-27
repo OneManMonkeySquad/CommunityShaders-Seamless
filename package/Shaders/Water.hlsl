@@ -1194,7 +1194,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	// SeamlessSkyrim: masked at a merged room's doorway like the other shapes (SharedData::SeamlessDoorClips),
 	// by the water's own position: its depth is pushed (heightMult, HorizonFix), so SV_Position's isn't it.
-	if (SharedData::SeamlessParams().x > 0) {
+	if (SharedData::SeamlessParams().x > 0 && !SeamlessShapeUnmasked) {
 #		if defined(STENCIL)
 		const float3 seamlessPosition = input.WorldPosition.xyz;
 #		else

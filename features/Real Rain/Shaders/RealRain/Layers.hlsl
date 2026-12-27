@@ -8,6 +8,7 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/Permutation.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
@@ -236,6 +237,9 @@ float3 ShellHit(uint shell, float3 direction, float horizontal)
 // behind their doors; through a city gate both sides share the weather
 bool SeamlessRainMasked(float3 position)
 {
+	// The layers are drawn with the engine's rain, whose tag is still set: whole where a city gate's other side is merged
+	if (SeamlessShapeUnmasked)
+		return false;
 	const bool street = SharedData::SeamlessParams().w > 0;
 	float along;
 	if (SharedData::SeamlessParams().y > 0 && !street && SharedData::SeamlessDoorPassed(position, along) == 0)

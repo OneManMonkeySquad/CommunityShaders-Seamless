@@ -8,6 +8,11 @@ struct WaterReflectionCubemapFix : EngineFix
 
 	void Install() override;
 
+	/** @brief SeamlessSkyrim: the next change of scene is a walk through a city's gate, not a loading screen. The
+	 *  cubemap keeps what it shows until its faces are drawn again, one a frame: cleared, whatever
+	 *  mirrors the sky (the gate's metal leaf) was black for those six frames. */
+	static inline bool seamlessKeep = false;
+
 private:
 	static void ResetCubemapOnSceneChange();
 	/** @brief Renders the reflection cubemap on sky-lit exterior frames where no water reflection rendered it. */

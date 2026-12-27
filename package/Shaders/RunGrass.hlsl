@@ -621,7 +621,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 #			if defined(RENDER_DEPTH)
 	// The depth pass leaves out what is masked below, or masked grass still hid the room's floor behind it.
-	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : 0))
+	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : SEAMLESS_TAG))
 		discard;
 #				ifdef GRASS_OPTIMIZATIONS
 	psout.PS.xyz = input.HPosition.zzz;
@@ -631,7 +631,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.PS.w = diffuseAlpha;
 	return psout;
 #			else
-	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : 0))
+	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : SEAMLESS_TAG))
 		discard;
 	psout.MotionVectors = MotionBlur::GetSSMotionVector(float4(input.WorldPosition, 1), float4(input.PreviousWorldPosition, 1));
 
@@ -1027,7 +1027,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if ((diffuseAlpha - AlphaTestRefRS) < 0)
 		discard;
 
-	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : 0))
+	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : SEAMLESS_TAG))
 		discard;
 #				ifdef GRASS_OPTIMIZATIONS
 	// SV_POSITION.z already contains rasterized depth.
@@ -1055,7 +1055,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const bool complexDetail = complex && fullShading;
 	float4 specColor = complexDetail ? TexBaseSampler.SampleBias(SampBaseSampler, float2(input.TexCoord.x, 0.5 + input.TexCoord.y * 0.5), SharedData::MipBias) : 1;
 
-	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : 0))
+	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : SEAMLESS_TAG))
 		discard;
 	psout.MotionVectors = MotionBlur::GetSSMotionVector(float4(input.WorldPosition, 1), float4(input.PreviousWorldPosition, 1));
 
@@ -1395,7 +1395,7 @@ PS_OUTPUT main(PS_INPUT input)
 		discard;
 	}
 
-	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : 0))
+	if (SharedData::SeamlessMasks(input.HPosition, 0, true, SeamlessStreetGrass() ? 1 : SEAMLESS_TAG))
 		discard;
 #			ifdef GRASS_OPTIMIZATIONS
 	psout.PS.xyz = input.HPosition.zzz;
@@ -1420,7 +1420,7 @@ PS_OUTPUT main(PS_INPUT input)
 	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
 		input.Color.xyz = 1;
 
-	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : 0))
+	if (SharedData::SeamlessMasks(input.HPosition, input.WorldPosition.xyz, false, SeamlessStreetGrass() ? 1 : SEAMLESS_TAG))
 		discard;
 
 	float viewDepth = dot(FrameBuffer::CameraView[2], float4(input.WorldPosition.xyz, 1.0));
