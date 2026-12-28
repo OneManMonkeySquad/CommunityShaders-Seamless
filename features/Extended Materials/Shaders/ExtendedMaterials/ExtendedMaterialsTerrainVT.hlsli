@@ -145,8 +145,8 @@ namespace TerrainVT
 	{
 		// SeamlessSkyrim: the pages of a street merged into an interior are its worldspace's.
 		worldXY = SeamlessGround::Position(float3(worldXY, 0)).xy;
-		dx = SeamlessGround::Direction(dx);
-		dy = SeamlessGround::Direction(dy);
+		dx = SeamlessGround::Offset(dx);
+		dy = SeamlessGround::Offset(dy);
 		Result r;
 		r.albedo = 0;
 		r.normalGloss = 0;
