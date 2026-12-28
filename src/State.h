@@ -575,6 +575,7 @@ public:
 	// and where a point drawn there is in the street's worldspace (Common/SeamlessGround.hlsli).
 	std::vector<RE::TESObjectCELL*> seamlessStreetCells;
 	RE::NiPoint3                    SeamlessGroundPosition(const RE::NiPoint3& a_position) const;
+	float                           SeamlessGroundScale() const;  // its size there to its size as drawn
 	// SeamlessSkyrim: the sun's shadows of the space the next portal pass draws, rendered by the
 	// plugin with that space's own shadow light into textures of its own (SeamlessPortal_SetPortalShadows).
 	struct PortalShadows

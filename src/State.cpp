@@ -348,7 +348,13 @@ RE::NiPoint3 State::SeamlessGroundPosition(const RE::NiPoint3& a_position) const
 	const auto& y = seamlessData[0][62];
 	if (x.w <= 0.0f)
 		return a_position;
-	return { a_position.x * x.x + a_position.y * x.y + x.z, a_position.x * y.x + a_position.y * y.y + y.z, a_position.z + y.w };
+	return { a_position.x * x.x + a_position.y * x.y + x.z, a_position.x * y.x + a_position.y * y.y + y.z, a_position.z * SeamlessGroundScale() + y.w };
+}
+
+float State::SeamlessGroundScale() const
+{
+	const auto& x = seamlessData[0][61];
+	return x.w > 0.0f ? std::hypot(x.x, x.y) : 1.0f;
 }
 
 bool State::DrawsMergedSunMask() const
