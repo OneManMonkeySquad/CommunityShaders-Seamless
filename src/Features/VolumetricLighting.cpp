@@ -216,7 +216,10 @@ void VolumetricLighting::EarlyPrepass()
 	vlDataCB->Update(vlData);
 
 	const auto interiorCell = RE::TES::GetSingleton()->interiorCell;
-	const bool currentlyInInterior = interiorCell != nullptr;
+	// SeamlessSkyrim: an interior with the street merged into it (Interior Sun's seamlessSun) keeps the
+	// exterior's setup, and the shader keeps the light in the air to the street. Switched as an
+	// interior, the haze outside went out at the step through the door.
+	const bool currentlyInInterior = interiorCell != nullptr && !globals::features::interiorSun.seamlessSun;
 
 	const bool currentlyInInteriorWithSun = InteriorSun::IsInteriorWithSun(interiorCell);
 
@@ -306,15 +309,16 @@ void VolumetricLighting::SetDimensionsCB() const
 void VolumetricLighting::SetGenerateResources(const bool bind) const
 {
 	const auto& physicalSky = globals::features::physicalSky;
-	if (!physicalSky.loaded)
-		return;
-
 	auto* context = globals::d3d::context;
 	// The game binds no per-frame buffer for this dispatch, but the shadow volume lookup reads the camera position from it
+	// SeamlessSkyrim: and so do the doorways (Common/Seamless.hlsli), without Physical Sky too
 	if (bind) {
 		ID3D11Buffer* perFrame = *globals::game::perFrame.get();
 		context->CSSetConstantBuffers(PerFrameSlot, 1, &perFrame);
 	}
+	if (!physicalSky.loaded)
+		return;
+
 	// Last frame's volume, since Physical Sky renders it after this pass; cleared after so its UAV bind doesn't conflict
 	ID3D11ShaderResourceView* shadowVolume = bind && physicalSky.texShadowVolume ? physicalSky.texShadowVolume->srv.get() : nullptr;
 	ID3D11ShaderResourceView* shadowMean = bind && physicalSky.texCloudShadowMean ? physicalSky.texCloudShadowMean->srv.get() : nullptr;

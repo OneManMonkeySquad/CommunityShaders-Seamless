@@ -138,6 +138,14 @@ SKSE_EXPORT bool SeamlessPortal_SunFromMask()
 	return true;
 }
 
+// The light in the air (volumetric lighting) of the street merged into an interior is drawn, and kept
+// out of the room's air (VolumetricLighting::EarlyPrepass, ISVolumetricLightingAccumulateCS.hlsl):
+// SeamlessSkyrim then gives it the street's weather and sun colour.
+SKSE_EXPORT bool SeamlessPortal_StreetAir()
+{
+	return true;
+}
+
 // The direction toward the sun outdoors at a_hour as Sky Sync turns it, from the sun's position
 // vanilla gives it then (3 floats each). False: Sky Sync doesn't place the sun (off, or night).
 // Indoors the sky updates no sun: the street merged into an interior is lit with this.
