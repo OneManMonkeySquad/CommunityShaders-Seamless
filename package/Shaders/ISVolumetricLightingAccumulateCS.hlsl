@@ -77,16 +77,34 @@ float3 GetPositionWS(float2 uv, float depth)
 	return positionWS.xyz * rcp(positionWS.w);
 }
 
+/**
+ * @brief SeamlessSkyrim: whether a camera-relative world position is in an interior. With spaces merged behind doorways, the
+ * interior the camera is in but for the street merged into it, and the rooms merged into the street. Both sides of a merged
+ * city gate are outdoors.
+ */
+bool IsInInterior(float3 positionWS)
+{
+	if (SharedData::SeamlessParams().x <= 0 || SharedData::SeamlessParams().y > 0)
+		return SharedData::InInterior;
+	const int room = SharedData::SeamlessSeenRoom(positionWS);
+	return room < 0 ? SharedData::InInterior : !(room == 0 && SharedData::SeamlessParams().w > 0);
+}
+
 /** @brief Whether the sun reaches a camera-relative world position, from the shadow cascades and window panes. */
 bool IsSunlit(float3 positionWS, float shadowMapDepth, bool hasWindows)
 {
-	bool noShadow = !SharedData::InInterior;
+	// SeamlessSkyrim: by the position's own space. A room beside the street has no sun in its air (the street's shadow maps
+	// don't hold its walls), and the street seen from inside is lit as outdoors.
+	const bool interior = IsInInterior(positionWS);
+	if (interior && (!SharedData::InInterior || SharedData::SeamlessParams().w > 0))
+		return false;
+	bool noShadow = !interior;
 	if (EndSplitDistances.z >= shadowMapDepth) {
 		uint cascadeIndex = ShadowMapCount >= 3.0f && shadowMapDepth > EndSplitDistances.y ? 2 : shadowMapDepth > EndSplitDistances.x ? 1 :
 		                                                                                                                                0;
 		float shadowMapThreshold = cascadeIndex == 0 ? 0.01f : 0.0f;
 		// Interior walls are thin, so undo the raster bias to keep sunlit air from showing through them
-		if (SharedData::InInterior)
+		if (interior)
 			shadowMapThreshold = -CascadeRasterDepthBias[cascadeIndex];
 		float4x3 lightProjectionMatrix = ShadowMapProj[cascadeIndex];
 
