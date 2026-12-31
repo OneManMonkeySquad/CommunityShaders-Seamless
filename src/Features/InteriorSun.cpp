@@ -200,7 +200,7 @@ void InteriorSun::DirShadowLightCulling::thunk(RE::BSShadowDirectionalLight* dir
 	auto* passedJobArrays = &jobArrays;
 
 	if (cell && singleton.isInteriorWithSun) {
-		if (singleton.settings.DetectOpenings)
+		if (singleton.settings.DetectOpenings && !singleton.seamlessSun)
 			singleton.ExtendOpeningDepth(cell, *dirLight);
 		if (singleton.settings.StabilizeShadows)
 			singleton.StabilizeCascades(*dirLight);

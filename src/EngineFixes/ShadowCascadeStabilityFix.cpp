@@ -125,13 +125,16 @@ void ShadowCascadeStabilityFix::PlaceCascade(RE::BSShadowLight::ShadowmapDescrip
 void ShadowCascadeStabilityFix::OnCamerasUpdated(RE::BSShadowDirectionalLight* light, const RE::NiCamera* viewCamera)
 {
 	const auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
-	if (!viewCamera || !shadowSceneNode || shadowSceneNode->GetRuntimeData().sunShadowDirLight != light || !GetShadowMapSize())
+	if (!viewCamera || !shadowSceneNode || !GetShadowMapSize())
 		return;
 
 	auto& descriptors = light->GetRuntimeData().shadowmapDescriptors;
 	const auto& sun = light->GetShadowDirectionalLightRuntimeData();
 	const uint32_t count = std::min<uint32_t>(descriptors.size(), kMaxCascades);
-	farAccumulator = count >= 2 ? descriptors[count - 1].shaderAccumulator.get() : nullptr;
+	// SeamlessSkyrim: the sun of the space behind a door is placed on the squares the world's gets, or its shadows
+	// shift at the crossing, where one sun's maps take over from the other's. Its far cascade keeps the terrain.
+	if (shadowSceneNode->GetRuntimeData().sunShadowDirLight == light)
+		farAccumulator = count >= 2 ? descriptors[count - 1].shaderAccumulator.get() : nullptr;
 
 	for (uint32_t i = 0; i < count; ++i) {
 		auto& desc = descriptors[i];

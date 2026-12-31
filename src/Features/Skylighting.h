@@ -124,8 +124,6 @@ public:
 
 	// cached variables
 	bool queuedResetSkylighting = true;
-	uint32_t interiorFrames = 0;
-	static constexpr uint32_t kReleaseInteriorFrames = 60;
 	bool probeVolumesFailed = false;
 	uint probeVolumesFailFrame = 0;
 	static constexpr uint kProbeVolumeRetryFrames = 300;
@@ -152,8 +150,6 @@ public:
 	 * @return True when the volumes exist. A failed allocation leaves all five null and is retried after kProbeVolumeRetryFrames.
 	 */
 	bool EnsureProbeVolumes();
-	/// Frees the probe volumes; nothing samples them inside an interior cell.
-	void ReleaseProbeVolumes();
 	/// Binds the probe volumes and zenith map to the pixel shader slots.
 	void BindProbeVolumes();
 	void CaptureShadowCascadeSRV();
